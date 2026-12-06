@@ -10,7 +10,7 @@ and save it back to disk with an atomic write. Edit mode never stages, resets,
 or rewrites anything other than the single file the user explicitly chose to
 edit, and only after an explicit save (`Ctrl+S`).
 
-- Package: `latte-lens` `0.2.0` (`Cargo.toml` is the version source of truth).
+- Package: `latte-lens` `0.3.0` (`Cargo.toml` is the version source of truth).
 - Language: Rust 2024 edition on stable Rust, with MSRV 1.88.
 - Terminal stack: Ratatui 0.30 over Crossterm, with Clap 4.5 for the CLI.
 - Content stack: system Git for repository state, `ignore` and `regex` for search,
@@ -45,6 +45,7 @@ text query. Preserve these bounded, non-blocking semantics for every workspace.
 | `src/ui.rs` | Pure Ratatui layout/rendering and mouse hit-region calculation. |
 | `src/clipboard.rs` | Native clipboard adapters and OSC 52 fallback. |
 | `tests/` | CLI, Git, tree, repository-graph, and full TUI integration tests. |
+| `crates/latte-term-test/` | Shared headless terminal test-harness crate: VT100/TrueColor screen model, paired terminal-mode ledger, evidence receipts, SVG/asciicast/PNG exporters, and the Unix `PtySession` driver behind the `local-pty` feature. It is a `[dev-dependencies]` of this package and is never shipped. |
 | `benches/tree_scan.rs` | Criterion benchmark for tree scanning. |
 | `scripts/` | PTY E2E, installer tests, release builds, package verification, and release-note generation. |
 | `.github/workflows/` | Push/PR quality gates and tag-driven cross-platform releases. |
@@ -67,6 +68,7 @@ Run commands from the repository root.
 | `make coverage-unit` | Enforce 93% line coverage on the Q1 direct unit-test responsibility surface. |
 | `make coverage-e2e` | Enforce 85% line coverage on the production PTY interaction surface. |
 | `make coverage-agent` | Enforce 80% line coverage across the complete synthetic Agent Core. |
+| `make test-term-harness` | Run the shared `latte-term-test` crate tests and the Rust production-binary PTY smoke. |
 | `make bench` | Run Criterion benchmarks. |
 | `make release` | Build the optimized binary. |
 | `make package-smoke` | Build and verify the current platform's release archive and checksum. |
@@ -115,6 +117,11 @@ Test behavior at the boundary being changed:
 - Real terminal behavior: run `make e2e`. The PTY harness is POSIX-only; CI runs
   it on Linux and macOS, while Windows runs locked check, test, and package
   verification without PTY coverage.
+- PTY harness and terminal-evidence work: follow
+  `docs/testing/headless-terminal-harness.md`. The Rust production-binary PTY
+  test (`tests/e2e_pty_term_test.rs`) is POSIX-only and runs inside `make test`
+  (CI's Linux `test` job); run `make test-term-harness` for the crate tests plus
+  that test alone.
 - All changes follow `docs/testing/test-gates.md`. Files and Git Changes user journeys
   remain blocking production-binary E2E coverage; feature-specific test suites
   supplement this project-wide gate instead of replacing it.
@@ -262,6 +269,9 @@ ordering, ownership, truncation, or fallback semantics that callers must obey.
   E2E gates, including the blocking Files and Git Changes journey cards.
 - `docs/testing/code-agent-observability-test-gates.md` — blocking UT, contract,
   headless E2E, and PTY E2E supplement for Code Agent observability.
+- `docs/testing/headless-terminal-harness.md` — shared `latte-term-test` crate
+  (screen model, mode ledger, PTY session, evidence, visual exports) and the
+  Python `scripts/e2e/` transition bridge.
 - `docs/engineering/search-performance.md` — lazy inventory, Refresh snapshot semantics,
   and the ignored-file timing regression test.
 - `LICENSE` — Apache License 2.0 terms.

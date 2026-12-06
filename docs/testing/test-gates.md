@@ -47,6 +47,7 @@ Q3 是当前 Files/Git Changes 的正式门禁。Q4 不是 Q3 的替代品：未
 | `tests/app_tui_integration.rs` | Q2 | App state + Ratatui TestBackend + keyboard/mouse |
 | `tests/cli_e2e.rs` | Q3-lite | production binary help/version/invalid path |
 | `scripts/e2e_tui.py` | Q3 | production binary、真实 PTY、Files/Git Changes 用户旅程 |
+| `tests/e2e_pty_term_test.rs` | Q3 | 共享 `crates/latte-term-test` crate 驱动的 production binary PTY：TrueColor 前景、resize 重绘、terminal mode 恢复 |
 | `tests/agent_observability_contract.rs` | Q1/Q2 | future Agent core fake contract |
 
 ### 3.2 当前 production PTY 已覆盖
@@ -266,11 +267,13 @@ CI 映射：
 
 - Linux quality：Q0–Q2；
 - Linux/macOS PTY：Q3 Files + Git Changes + Search + Code Navigation，以及 required 的 Agent journey；
+- test-term-harness：`make test-term-harness` 单独运行共享 `crates/latte-term-test` crate 的单测（含 `--no-default-features`）与 Rust production-binary PTY test；该 PTY test 同样包含在 `make test` 中（CI 为 Linux `test` job），未就绪失败时写入 `target/e2e-artifacts/term-harness/<case>-failure.svg` 并由该 job 上传；
 - Windows：Q0–Q2、package；ConPTY 未持续验证前不声称 Q3；
 - Agent jobs：按专项文档增加 Q4，不替代主 PTY job；
 - coverage-unit：分母以 Makefile 的 `UT_COVERAGE_IGNORE_REGEX` 为准。当前过滤后由 Q1 直接单测负责的 surface 包含 `clipboard.rs`、`diff.rs`、`folding.rs`、`lsp.rs`、`lsp_process.rs`、当前 target 编译的 process backend、`navigation.rs`、`preview.rs` 与 `preview/*`、`search.rs`、`system_preview.rs` 和 `text_layout.rs`，保持 93% line floor；
 - coverage-e2e：用 production binary + PTY 执行全部 required scenarios，分母以 Makefile 的 `E2E_COVERAGE_IGNORE_REGEX` 为准。当前 production PTY surface 包含 `app.rs`、`folding.rs`、`lsp.rs`、`lsp_process.rs`、当前 target 编译的 process backend、`main.rs`、`navigation.rs` 和 `ui.rs`，保持 85% line floor；
 - coverage-agent：统计完整 synthetic Agent Core 的 G1–G3 Rust 执行路径，保持 80% line floor；不得通过排除新增 Agent 模块维持数字；
+- `crates/latte-term-test` 只进入 coverage-unit 分母（test-only dev-dependency，随 `--lib` 运行自身单测）；coverage-e2e 与 coverage-agent 的 ignore regex 均排除该 crate；
 - 被上述过滤器排除的其余边界模块仍由 Q2 integration/contract tests 独立阻断；格式解析的 `preview/*` 归 Q1/Q2，不进入 production PTY 或 Agent coverage 分母；`lsp_process_unix.rs` 与 `lsp_process_windows.rs` 只在各自适用的 target 编译和计量，覆盖率报告不替代上述 Windows native PR CI 证据。`make coverage` 顺序执行三个 coverage gate；
 - package：Q5，并验证只有 production binary/资产。
 

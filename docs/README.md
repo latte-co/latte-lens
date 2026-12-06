@@ -15,6 +15,7 @@ Latte Lens 当前只维护中文版文档。文档按职责分层，不为尚未
 
 - [项目测试卡点](testing/test-gates.md)：Files、Git Changes、Search/Preview、终端交互与未来 Agent 功能的项目级 UT、集成测试和 E2E 门禁。
 - [Code Agent 可观测性测试卡点](testing/code-agent-observability-test-gates.md)：Code Agent synthetic contract、headless E2E 与 PTY E2E 专项补充。
+- [Headless Terminal & TUI 测试 Harness](testing/headless-terminal-harness.md)（英文）：共享 `latte-term-test` crate（屏幕模型、终端模式账本、PTY session、evidence 与可视化导出）以及 `scripts/e2e/` Python 过渡桥。
 
 ## 集成
 

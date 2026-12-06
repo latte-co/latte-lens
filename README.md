@@ -417,6 +417,11 @@ src/clipboard.rs native clipboard commands with an OSC 52 terminal fallback
 src/ui.rs     Latte-styled Ratatui rendering
 ```
 
+Test-only terminal tooling lives outside `src/`: `crates/latte-term-test/` is a
+shared headless terminal test-harness crate (VT100/TrueColor screen model, paired
+terminal-mode ledger, evidence receipts, SVG/asciicast/PNG exporters, and the Unix
+`PtySession` driver) consumed as a dev-dependency and never shipped.
+
 ## Preview providers
 
 Clean text and code files open in preview mode automatically. Changed files
@@ -585,6 +590,7 @@ make coverage-e2e   # enforce 85% on the production PTY interaction surface
 make coverage-agent # enforce 80% across the complete synthetic Agent Core
 make coverage-html  # generate an inspectable all-target HTML report
 make test-navigation-real # real framed LSP plus process-tree lifecycle
+make test-term-harness # shared latte-term-test crate tests plus the Rust PTY smoke
 make bench          # run performance benchmarks
 make package        # create a release archive and SHA-256 checksum
 make package-smoke  # build and verify the archive payload and checksum
@@ -599,7 +605,8 @@ the Q1 support modules `clipboard.rs`, `diff.rs`, `preview.rs`, `search.rs`, and
 `text_layout.rs`; the E2E floor covers `app.rs`, `main.rs`, and `ui.rs` through
 the production PTY journeys, final-binary CLI E2E, and the feature-gated Agent
 PTY journey. Integration and contract tests remain independent Q2 gates instead
-of being blended into those percentages.
+of being blended into those percentages. The UT denominator also counts the
+test-only `crates/latte-term-test` crate, while the E2E and Agent floors exclude it.
 CI runs the quality gate on Linux, the POSIX PTY E2E test on Linux and macOS,
 checks Rust 1.88 compatibility, enforces all three coverage floors, and validates
 release packages on Linux, macOS, and Windows.
