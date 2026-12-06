@@ -16,15 +16,15 @@ This guide covers installation options, CLI workflows, keyboard and mouse contro
 curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | sh
 ```
 
-The installer detects your OS and architecture, verifies the archive's SHA-256 checksum, installs into `~/.local/bin`, and (in an interactive terminal) asks whether to run `latte-lens hooks setup` for detected user-level Code Agent configs.
+The installer detects your OS and architecture, verifies the archive's SHA-256 checksum, and installs into `~/.local/bin`.
 
-For unattended installation or pinned overrides:
+For pinned versions or custom install directories:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | sh -s -- -y
+LATTE_LENS_VERSION=v0.3.0 curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | sh
 ```
 
-Supported environment variables: `LATTE_LENS_VERSION=v0.3.0`, `LATTE_LENS_INSTALL_DIR=...`, `LATTE_LENS_YES=1`.
+Supported environment variables: `LATTE_LENS_VERSION`, `LATTE_LENS_INSTALL_DIR`. (The `-y` / `--yes` flag and `LATTE_LENS_YES=1` are still accepted as no-ops for compatibility.)
 
 ### Windows (PowerShell)
 
@@ -35,10 +35,9 @@ latte-lens C:\path\to\repository
 
 Verifies the Windows x64 `.zip` archive, installs `latte-lens.exe` into `%LOCALAPPDATA%\Programs\latte-lens\bin`, and adds that directory to the current user's `PATH`. Open a new terminal if `latte-lens` is not yet on `PATH`.
 
-For unattended hook setup or pinned versions:
+For pinned versions or a custom install directory:
 
 ```powershell
-$env:LATTE_LENS_YES = "1"
 $env:LATTE_LENS_VERSION = "v0.3.0"
 $env:LATTE_LENS_INSTALL_DIR = "C:\Tools\latte-lens"
 irm https://raw.githubusercontent.com/latte-co/latte-lens/main/install.ps1 | iex
@@ -91,17 +90,6 @@ Routing precedence:
 
 On Windows, the TUI works normally while `ps` and `--attach` explicitly report that Unix-domain socket instance routing is unavailable. See [IPC and Single-File Opening](design/ipc-and-single-file.md).
 
-### Code Agent Hooks
-
-Install or restore user-level Code Agent hook configurations (Codex, Claude Code, OpenCode, TraeX) at any time:
-
-```bash
-latte-lens hooks setup
-latte-lens hooks restore <transaction-id>
-```
-
-`hooks setup` only touches agent config directories that already exist, merges semantically without clobbering user entries, and writes atomic transactional backups. See [Code Agent Hook Setup and Restore](integrations/hook-setup.md).
-
 ## 3. TUI Controls
 
 The canonical keymap specification is maintained in [Keyboard Shortcuts Design](design/keyboard-shortcuts.md).
@@ -112,7 +100,7 @@ The canonical keymap specification is maintained in [Keyboard Shortcuts Design](
 | --- | --- |
 | `1`–`9` | Switch to the Nth open tab |
 | `Tab` / `Shift+Tab` | Cycle through open tabs |
-| `Ctrl+N` | Open the new-tab menu (`Files` / `Review` / `Search` / `Chat`) |
+| `Ctrl+N` | Open the new-tab menu (`Files` / `Review` / `Search`) |
 | `Ctrl+P` | Open the ⌘P palette (switch tabs or open workspace files) |
 | `Ctrl+W` | Close the active tab (the last tab cannot be closed) |
 | `Ctrl+B` | Toggle the tree sidebar between visible and collapsed |
@@ -211,7 +199,7 @@ User-level configuration lives at `~/.latte/latte-lens.jsonc` on Linux, macOS, a
 
 - **Code navigation defaults**: Enabled by default using `rust-analyzer`, `typescript-language-server --stdio`, `pyright-langserver --stdio`, and `gopls serve` discovered on `PATH` and started lazily on first request. Latte Lens never installs servers, rejects workspace-local configs/executables and Windows shell wrappers, and enforces a 32 MiB/session and 192 MiB global logical navigation payload budget.
 - **Foreground-only theming**: Built-in presets are `latte-dark` and `latte-light`. External JSONC themes support `extends`, `palette`, `semantic`, `files.categories`, and `files.extensions` overrides. Latte Lens never paints a global canvas background and respects `NO_COLOR`, `COLORTERM`, `TERM`, `COLORFGBG`, and `LATTE_LENS_THEME`.
-- **Persisted state**: Runtime state (`layout.json`, `ignored-error-paths.json`, `session-index/`, `hook-backups/`) is stored under `~/.latte/lens/state/` (overridable via `LATTE_LENS_STATE_DIR` or `LATTE_HOME`).
+- **Persisted state**: Runtime state (`layout.json`, `ignored-error-paths.json`) is stored under `~/.latte/lens/state/` (overridable via `LATTE_LENS_STATE_DIR` or `LATTE_HOME`).
 
 See [Configuration and Themes](design/configuration-and-themes.md) and [Code Navigation Design](design/code-navigation.md).
 
@@ -244,5 +232,5 @@ Drive `latte_lens::headless::HeadlessWorkspace` on a background worker thread fo
 | Locked build, unit & integration tests (stable + MSRV 1.88) | CI | CI | CI |
 | Real framed LSP & descendant process-tree cleanup | Process group in CI | Process group in CI | Job Object (`CreateProcessW`) in CI |
 | Release archive & SHA-256 verification | CI (`.tar.gz`, musl) | CI (`.tar.gz`) | CI (`.zip`) |
-| Interactive PTY E2E (`make e2e`, `make agent-e2e-tui`) | CI (POSIX PTY) | CI (POSIX PTY) | Native process tests (no PTY harness) |
+| Interactive PTY E2E (`make e2e`) | CI (POSIX PTY) | CI (POSIX PTY) | Native process tests (no PTY harness) |
 | Instance routing (`latte-lens ps`, `--attach`) | Supported | Supported | Unavailable (requires Unix sockets) |

@@ -50,7 +50,7 @@ navigation-results popup open.
 | Key | Action |
 | --- | --- |
 | `Ctrl+P` | Open the `⌘P` tab palette (tab switching + file opening) |
-| `Ctrl+N` | Open the `+` new-tab menu (`Files` / `Review` / `Search` / `Chat`) |
+| `Ctrl+N` | Open the `+` new-tab menu (`Files` / `Review` / `Search`) |
 | `Ctrl+W` | Close the active tab (the last remaining tab cannot be closed) |
 | `Ctrl+B` | Collapse or expand the Tree sidebar (VS Code convention, `B` = sidebar) |
 | `/` | Open the file search popup |

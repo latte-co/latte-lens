@@ -199,11 +199,9 @@ impl std::error::Error for IpcError {
 // ---------------------------------------------------------------------------
 
 /// Resolve the per-user directory that hosts instance sockets:
-/// `<runtime-root>/instances`. The runtime root mirrors the
-/// agent-observability runtime root and its environment overrides:
-/// `LATTE_LENS_RUNTIME_DIR`, then `XDG_RUNTIME_DIR/latte-lens`, then a
-/// per-uid temporary directory. The two features share the root but never
-/// entries, so one override isolates both in tests.
+/// `<runtime-root>/instances`. The runtime root honors the environment
+/// overrides `LATTE_LENS_RUNTIME_DIR`, then `XDG_RUNTIME_DIR/latte-lens`, then
+/// a per-uid temporary directory.
 #[cfg(unix)]
 pub fn runtime_dir() -> io::Result<PathBuf> {
     let root = match std::env::var_os("LATTE_LENS_RUNTIME_DIR") {

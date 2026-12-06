@@ -234,14 +234,13 @@ limits.
 
 All parsing dependencies disable unnecessary default features to preserve MSRV
 1.88 and cross-platform builds. Note that `default` in `Cargo.toml` also enables
-`agent-observability` and the `tree-sitter-*` grammar features alongside
-`rich-media` (see `Cargo.toml` for the complete manifest):
+the `tree-sitter-*` grammar features alongside `rich-media` (see `Cargo.toml`
+for the complete manifest):
 
 ```toml
 [features]
 default = [
     "rich-media",
-    "agent-observability",
     "tree-sitter-go",
     "tree-sitter-javascript",
     "tree-sitter-python",
