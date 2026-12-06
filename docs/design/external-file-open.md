@@ -1,181 +1,240 @@
-# 统一文件激活与系统打开 V1 设计
+# Unified File Activation and System Open V1 Design
 
-状态：Implemented in feature worktree（2026-07-21）
-目标分支：`feat/file-preview-providers`
-基线：`main@bedf9e1`
+Status: Implemented (with Tree activation refined so `Enter` and file double-click open Lens Preview while `o`, `[Open]`, and the tree context menu trigger external system open)
+Original branch: `feat/file-preview-providers`
+Original baseline: `main@bedf9e1`
 
-## 1. 决策摘要
+## 1. Decision Summary
 
-Latte Lens 将“查看文件”拆成两个稳定动作：
+Latte Lens separates viewing a file into two distinct, predictable actions:
 
-- **内部预览（Preview）**：选中文件即在 Content 面板中显示有界、只读的 Lens 预览；
-- **系统打开（Open Externally）**：只有用户显式激活文件时，才把经过安全分类的文件交给
-  操作系统的默认应用。
+- **Internal Preview**: selecting or activating a file in the tree renders a
+  bounded, read-only Lens preview in the Content pane.
+- **Open Externally**: explicitly requesting system open hands a
+  safety-classified regular file to the operating system's default application.
 
-系统打开是 App/Runtime 层的统一动作，不属于某个 `PreviewProvider`。PDF 即使在 Lens 内部
-以文本形式预览，也应与图片、DOCX、文本、音视频和其他普通文件使用同一套系统打开入口。
-新增 preview provider 不需要再实现自己的快捷键、鼠标逻辑或平台 opener。
+System opening is a unified App/Runtime action rather than a capability owned by
+any individual `PreviewProvider`. Even though PDFs preview as extracted text
+inside Lens, they share the same external-open pipeline as images, DOCX files,
+source files, media, and other regular files. New preview providers never need
+to reimplement shortcuts, mouse hitboxes, or platform openers.
 
-V1 的核心用户心智是：
+The core user mental model (as shipped after the tree-activation refinement) is:
 
-> 选中就是 Lens 内部预览；`Enter`、双击、`o` 或 `[Open]` 就是请求系统打开。
+> Single-clicking or navigating selects a file for Lens Preview, and `Enter` or
+> double-clicking a file opens/focuses it in Lens Preview; pressing `o`,
+> clicking Content header `[Open]`, or choosing "Open externally" from the tree
+> right-click context menu requests system open.
 
-“统一入口”不等于“无条件执行”。所有入口进入同一安全状态机：可确认的被动文件直接
-打开，未知但不可执行的普通文件需要二次确认，脚本、可执行文件、启动器和明显伪装内容
-始终阻止。
+"Unified entry" does not mean "unconditional execution". Every external-open
+entry flows through the same security state machine: verified passive files open
+directly, unknown non-executable regular files require explicit confirmation,
+and scripts, executables, launchers, and clear format mismatches are always
+blocked.
 
-## 2. 设计原则
+## 2. Design Principles
 
-1. **动作与格式解耦**：系统打开依据安全分类和文件 identity，不依据 Content 面板当前
-   使用图片还是文本 renderer。
-2. **显式激活**：移动选择、单击和刷新永不启动宿主应用。
-3. **入口一致**：键盘、鼠标和标题栏按钮不得各自实现安全例外。
-4. **默认安全**：扩展名只表示 claimed type；主动文件和明显 mismatch 不提供“继续打开”。
-5. **能力驱动**：Linux 是否可打开由桌面会话与 opener 能力决定，不由操作系统名称或
-   是否存在 SSH 环境变量粗略决定。
-6. **后台有界**：分类、重验和 opener 启动不在 event handler / render 中执行；重复请求
-   合并，所有探测都有输入和时间上限。
-7. **诚实边界**：Lens 可以阻止路径、类型和伪装攻击，但不能把宿主默认应用变成沙箱，
-   也不能消除把路径交给另一个进程后的全部 TOCTOU 竞争。
+1. **Decouple action from format**: external open depends on security
+   classification and file identity, never on whether the Content pane currently
+   uses an image or text renderer.
+2. **Explicit invocation only**: moving selection, single-clicking, refreshing,
+   or previewing inside Lens never launches a host application.
+3. **Uniform entry points**: keyboard (`o`), header button (`[Open]`), and tree
+   context menu ("Open externally") share the exact same safety gate without
+   exceptions.
+4. **Safe by default**: file extensions indicate only a claimed type; active
+   file types and clear format mismatches offer no "open anyway" override.
+5. **Capability-driven**: Linux desktop support is determined by desktop session
+   and opener availability rather than OS name or `SSH_CONNECTION` heuristics.
+6. **Bounded background execution**: classification, revalidation, and opener
+   spawning never run inside input handlers or rendering; duplicate intents are
+   deduplicated, and every probe has fixed byte and time limits.
+7. **Honest security boundaries**: Lens blocks unsafe paths, active types, and
+   disguised files, but it cannot sandbox the host's default application or
+   eliminate every OS-level TOCTOU race after handing a path to another process.
 
-## 3. 用户交互契约
+## 3. User Interaction Contract
 
-### 3.1 主交互矩阵
+### 3.1 Primary Interaction Matrix
 
-| 输入 | 普通文件 | 目录/容器行 | 无可打开目标 |
+| Input | Regular File | Directory / Container Row | No Openable Target |
 | --- | --- | --- | --- |
-| 单击文件树行 / 方向键 | 单击选中并触发 Lens 内部预览；方向键只移动选择 | 单击立即展开/折叠；方向键只移动选择 | 无副作用 |
-| 单击 disclosure 图标 | 同单击文件行 | 同单击目录/容器行 | 无副作用 |
-| `Enter`（Tree 焦点） | 请求 Open Externally | 展开/折叠 | 显示短提示 |
-| 双击文件树行 | 请求 Open Externally | 等价于两次单击；目录不需要双击 | 无副作用 |
-| `o` | 打开当前焦点对应的文件 | 不处理 | 显示短提示 |
-| Content 标题栏 `[Open]` | 请求 Open Externally | 不显示 | 不显示 |
+| Single-click tree row / arrow keys | Single-click selects and loads Lens Preview; arrow keys move selection | Single-click immediately expands/collapses; arrow keys move selection | No-op |
+| Single-click disclosure glyph | Same as clicking file row | Same as clicking directory/container row | No-op |
+| `Alt` + left-click tree row | Same as single-click | Re-roots the active Files tab at that directory | No-op |
+| `Enter` (Tree focus) | Opens/loads the file in Lens Preview | Expands/collapses | No-op / short status |
+| Double-click tree row | Opens/loads the file in Lens Preview | Equivalent to two single clicks; directories do not require double-click | No-op |
+| Right-click tree row -> "Open externally" | Requests Open Externally | Not offered for directories/containers | Not offered |
+| `o` | Requests Open Externally for the active target | Ignored | Shows short status |
+| Content header `[Open]` | Requests Open Externally | Not shown | Not shown |
 
-当前焦点对应的文件必须确定且可解释：
+The active target for external open must be deterministic and explainable:
 
-- Tree 焦点：使用当前选中的 All Files / Git Changes 文件行；已删除 change、issue、仓库、
-  目录和 submodule pointer 不是可打开目标；
-- Content 焦点：使用当前已成功加载的 `content_source_target`，包括工作区文件和受支持的
-  dependency source；
-- Search、Find 和 Navigation popup 打开时，由 popup 捕获 `Enter` 和普通字符，避免输入
-  过程中意外启动外部应用。用户接受结果并返回主界面后再使用统一入口。
+- **Tree focus**: targets the currently selected All Files or Git Changes file
+  row; deleted changes, discovery issues, repository containers, directories,
+  and submodule pointers are not openable targets.
+- **Content focus**: targets the currently loaded `content_source_target`,
+  including workspace files and supported dependency sources.
+- **Active popups**: while Search, Find, Navigation, Palette, or Context Menu
+  popups are open, they capture `Enter` and regular characters so typing never
+  triggers an unintended external launch.
 
-Git Changes 仍会在选择时自动加载内部 diff；`Enter` 激活文件，`Right` / `l` 进入 Content
-阅读 diff。Content 焦点下的 `Enter` 继续用于折叠，不能被全局覆盖。
+In Git Changes, selecting a changed file continues to load its internal diff;
+`Enter` or double-clicking loads Lens Preview, `Right` / `l` focuses Content to
+read the diff, and `o` / `[Open]` / right-click "Open externally" invokes the
+system opener for existing files. When Content is focused, `Enter` continues to
+toggle code folding and is never globally overridden.
 
-### 3.2 鼠标细节
+### 3.2 Mouse Details
 
-- 目录/容器行任意位置单击立即展开或折叠，包括 disclosure glyph；不等待双击；
-- 文件行双击由同一 scope、同一稳定 row identity、相同主按键且间隔不超过 400 ms 判定；
-  仅比较屏幕行号不够，因为展开和异步刷新会移动行；
-- 文件第一次单击只选择，第二次才提交激活动作；双击本身永远不能完成未知格式的二次确认；
-- Content 区域的双击保留给文本选择，不绑定系统打开；
-- 目录/容器不参与 row double-click 计数，避免把文件激活状态泄漏到目录交互。
+- Clicking anywhere on a directory or container row (including its disclosure
+  glyph) immediately expands or collapses it without waiting for a double-click.
+- `Alt+click` on a directory row re-roots the active Files tab at that directory
+  (providing a mouse shortcut equivalent to the context menu's "Set tab root"
+  action for terminals that intercept right-click).
+- File double-click requires the same scope, the same stable row identity, the
+  primary mouse button, and an interval of at most 400 ms; comparing screen row
+  numbers alone is insufficient because expansion and asynchronous refreshes
+  shift rows.
+- The first click on a file selects it and the second click activates Lens
+  Preview; neither `Enter` nor double-click triggers external open or confirms
+  an unknown file type.
+- Double-clicking inside the Content pane remains reserved for word selection
+  and never triggers system open.
+- Directory and container rows do not participate in file double-click tracking
+  so directory interactions cannot leak into file activation state.
 
-### 3.3 可发现性
+### 3.3 Discoverability
 
-- 有可打开目标时，Content 标题栏右侧显示 `[Open]`；空间足够时同时显示
-  `Enter · double-click · o`，窄屏只保留 `o Open`；
-- footer 在 Tree 焦点显示 `Enter/double-click/o open`，在 Content 焦点保留 folding、find、
-  navigation 帮助；
-- `[Open]` 必须是真实 mouse hit region，不能只是文本提示；
-- `Opened`、`Needs confirmation`、`Blocked`、`Unavailable`、`Failed` 都通过单行状态或有界
-  Info 内容反馈，不使用只在日志中可见的错误。
+- Whenever an externally openable target is loaded, the right side of the
+  Content header renders `o  [Open]` (narrowing to `[Open]` in tight widths),
+  switching to `[Open anyway]` while an unknown-file confirmation is active.
+- `[Open]` and `[Open anyway]` are real mouse hit regions, not passive text.
+- Right-clicking a regular file row in the tree exposes `Open externally` in the
+  anchored context menu alongside preview, tab-root, and path-copy actions.
+- `Opened`, `Needs confirmation`, `Blocked`, `Unavailable`, and `Failed`
+  outcomes surface through single-line status messages or bounded Info panels
+  rather than log-only errors.
 
-### 3.4 未知格式确认
+### 3.4 Unknown-Format Confirmation
 
-未知但已证明是普通、不可执行文件时，第一次激活进入 `AwaitingConfirmation`：
+When a file is proven to be a regular, non-executable file whose format is
+unrecognized by the passive allowlist, the first external-open request enters
+`AwaitingConfirmation`:
 
 ```text
-Unknown file type: example.data. Press o again or click [Open anyway].
+<label> is <detected>; press o again or click Open anyway within 15s.
 ```
 
-- 只有 `o` 或明确的 `[Open anyway]` 可以确认；`Enter`、双击和按键 repeat 不能确认；
-- token 绑定 canonical target、文件 fingerprint 和 selection generation，15 秒后失效；
-- 选择变化、刷新、文件变化、popup 打开或 scope 切换立即取消；
-- 确认后仍执行一次完整重验；主动类型和 mismatch 没有确认通道。
+- Only pressing `o` again or clicking `[Open anyway]` confirms the launch;
+  `Enter`, double-click, and key repeat can never confirm.
+- The confirmation token is bound to the canonical target, `FileFingerprint`,
+  and selection generation, and expires after 15 seconds.
+- Any selection change, refresh, file modification, popup opening, or scope/tab
+  switch immediately invalidates the token.
+- Confirmation still runs a full revalidation before launch. Active file types
+  and format mismatches have no confirmation path.
 
-## 4. 文件分类策略
+## 4. File Classification Policy
 
-### 4.1 结果类型
+### 4.1 Result Types
 
-内部 `ExternalOpenClassifier` 返回以下 typed result，不让 UI 从错误文本反推：
+The internal `ExternalOpenClassifier` returns a typed result so the UI never
+infers security outcomes from error strings:
 
-| 结果 | 行为 |
+| Result | Behavior |
 | --- | --- |
-| `EligiblePassive` | 直接调用平台 opener |
-| `ConfirmationRequired` | 建立短期确认 token，不调用 opener |
-| `BlockedActive` | 永久阻止，显示主动类型原因 |
-| `BlockedMismatch` | 永久阻止，显示 claimed / detected 类型 |
-| `BlockedUnsafePath` | 永久阻止，显示路径或对象类型原因 |
-| `Unavailable` | 文件可打开，但当前主机没有可用桌面/opener |
+| `EligiblePassive` | Invokes the platform opener directly |
+| `ConfirmationRequired` | Creates a short-lived confirmation token without launching |
+| `BlockedActive` | Permanently blocked; reports active-type reason |
+| `BlockedMismatch` | Permanently blocked; reports claimed vs. detected type |
+| `BlockedUnsafePath` | Permanently blocked; reports path or object-type reason |
+| `Unavailable` | File is eligible, but no desktop session or opener is available |
 
-`EligiblePassive` 表示可以交给系统默认应用，不表示 Lens 已证明文件内容无漏洞。合法 PDF、
-Office、媒体或压缩容器仍由用户配置的宿主应用负责解析；这是必须在错误文案和文档中保留
-的信任边界。
+`EligiblePassive` means the file may be handed to the OS default viewer, not
+that Lens has proved the file vulnerability-free. Valid PDFs, Office documents,
+media, and archives are still parsed by the user's configured host application;
+this trust boundary must remain explicit in UI messaging and documentation.
 
-### 4.2 第一波直接打开范围
+### 4.2 Direct-Open Passive Scope
 
-| 类别 | 资格判断 | 备注 |
+| Category | Eligibility Check | Notes |
 | --- | --- | --- |
-| PNG/JPEG/GIF/WebP | magic、decoder header 与 suffix 一致 | 保留系统失败后的 `i` 图片 fallback |
-| PDF | byte 0 为 `%PDF-`，结构探测未发现明显 mismatch | 内部仍提取全部页文本；无 OCR |
-| DOCX/XLSX/PPTX | ZIP offset 为 0，OOXML content type 与 suffix 一致且非 macro | 不要求存在内部 XLSX/PPTX renderer |
-| UTF-8 文本/源码 | 无 NUL、无 executable bit、无 shebang、后缀不在主动列表 | `.sh` 等脚本即使是文本也阻止 |
-| 常见音频/视频 | bounded magic 与被动媒体 suffix 一致 | mismatch 转确认或阻止，不猜测执行方式 |
-| 常见压缩包 | bounded magic 与 archive suffix 一致 | 只交给默认应用，Lens 不自动解压 |
+| PNG / JPEG / GIF / WebP | Magic bytes, decoder header, and suffix agree | Preserves `i` terminal image fallback on opener failure |
+| PDF | `%PDF-` at byte 0 with no structural mismatch detected | Internal preview still extracts all pages; no OCR |
+| DOCX / XLSX / PPTX | ZIP offset 0, non-macro OOXML content type matching suffix | Does not require an internal XLSX/PPTX renderer |
+| UTF-8 text / source | No NUL bytes, no executable bit, no shebang, suffix outside active blocklist | Scripts such as `.sh` remain blocked even as UTF-8 text |
+| Common audio / video | Bounded magic agrees with passive media suffix | Mismatch requires confirmation or blocks; never guesses |
+| Common archives | Bounded magic agrees with archive suffix | Handed to default app only; Lens never extracts |
 
-无法在有界 probe 中确认的其他普通文件进入 `ConfirmationRequired`。V1 不依赖系统 `file`
-命令或 MIME database，因为它们的存在、版本和规则跨平台不一致；分类器使用内置、可测试的
-最小 signature 与 extension policy。
+Any other regular file that cannot be positively verified within the bounded
+probe enters `ConfirmationRequired`. V1 intentionally avoids calling the system
+`file` command or reading host MIME databases because availability, versions,
+and rules vary across platforms; instead, the classifier uses a built-in,
+deterministic signature and extension policy.
 
-### 4.3 永久阻止的主动类型
+### 4.3 Permanently Blocked Active Types
 
-匹配不区分大小写，并同时检查扩展名、Unix executable bit、shebang 和常见二进制 magic：
+Matching is case-insensitive and inspects extensions, Unix executable bits,
+shebang headers, and common binary magic signatures:
 
-- 可执行/安装器：`.exe`、`.com`、`.msi`、`.msix`、`.dll`、`.elf`、Mach-O、PE；
-- shell/脚本：`.sh`、`.bash`、`.zsh`、`.fish`、`.command`、`.bat`、`.cmd`、`.ps1`、
-  `.vbs`、`.vbe`、`.js`、`.jse`、`.wsf`、`.wsh`、`.hta`、`.py`、`.rb`、`.pl`；
-- 启动器/快捷方式：`.desktop`、`.app`、`.lnk`、`.url`、`.scf`、`.workflow`；
-- macro-capable Office：`.docm`、`.dotm`、`.xlsm`、`.xltm`、`.xlam`、`.pptm`、`.potm`、
-  `.ppam`、`.sldm`；
-- 带脚本/可执行 signature 却使用被动 suffix 的伪装文件。
+- **Executables / installers**: `.exe`, `.com`, `.msi`, `.msix`, `.dll`, `.elf`,
+  `.dylib`, `.so`, `.appimage`, Mach-O, PE
+- **Shells / scripts**: `.sh`, `.bash`, `.zsh`, `.fish`, `.command`, `.bat`,
+  `.cmd`, `.ps1`, `.vbs`, `.vbe`, `.js`, `.jse`, `.wsf`, `.wsh`, `.hta`, `.py`,
+  `.rb`, `.pl`
+- **Launchers / shortcuts**: `.desktop`, `.app`, `.lnk`, `.url`, `.scf`,
+  `.workflow`
+- **Macro-capable Office**: `.docm`, `.dotm`, `.xlsm`, `.xltm`, `.xlam`,
+  `.pptm`, `.potm`, `.ppam`, `.sldm`
+- **Disguised payloads**: any file carrying a script or executable signature
+  behind a passive suffix
 
-列表是最低安全基线，不是穷举。平台特定 classifier 可以增加阻止项，但不能放宽共同基线。
-V1 不提供“仍然执行”开关；用户可以离开 Lens 后自行处理主动文件。
+This list is a minimum security floor rather than an exhaustive catalog.
+Platform-specific classifiers may add restrictions but must never relax the
+shared baseline. V1 provides no "execute anyway" override; users can handle
+active files outside Lens.
 
-### 4.4 内容与后缀不一致
+### 4.4 Content vs. Extension Mismatch
 
-- 对内置可识别格式，detected type 必须与 claimed type 一致；`script.pdf`、
-  `elf.png`、`jpeg.docx` 一律 `BlockedMismatch`；
-- 无扩展名的已验证被动内容可以按 detected type 直接打开，但状态提示必须显示检测类型；
-- 多后缀只看最后 suffix 不够；主动 signature、executable bit 或 shebang 优先级最高；
-- polyglot 使用最严格结果：任何被识别出的主动载荷都阻止；
-- 合法容器中的 viewer-level action（例如 PDF URI/JavaScript）若已被有界 classifier 发现，
-  至少进入确认状态；Lens 不执行 action，也不宣称能够发现所有宿主应用级恶意载荷。
+- For built-in recognized formats, detected type must match claimed type:
+  `script.pdf`, `elf.png`, and `jpeg.docx` always resolve to `BlockedMismatch`.
+- Verified passive files without an extension may open directly according to
+  their detected type, with the status message reporting the detected type.
+- Multi-suffix names are never judged by the final suffix alone; active
+  signatures, executable bits, and shebangs take highest precedence.
+- Polyglots take the strictest outcome: any detected active payload blocks.
+- Viewer-level active constructs inside otherwise valid containers (such as PDF
+  URI/JavaScript actions) force at least confirmation when detected by the
+  bounded classifier; Lens executes no actions and does not claim to detect
+  every host-viewer exploit payload.
 
-### 4.5 路径与对象类型
+### 4.5 Paths and Object Types
 
-- 只接受 `content_safety` 闸门返回的普通文件；目录、FIFO、socket、device 和 Windows
-  reparse point 永不交给 opener；
-- Repository / Dependency 读取保留 no-follow 语义；Git Changes 中的 symlink 只显示链接
-  文本，不能系统打开 target；
-- All Files 保留现有显式 follow-final-symlink 体验，但必须先 canonicalize 到普通文件 target，
-  按 target 重新分类和重验；传给 opener 的是 canonical target，不是 link alias；
-- 若现有安全策略不允许 target、canonicalization 失败或 target 在检查期间变化，则阻止；
-- 平台命令使用绝对路径、独立参数和 `--`（适用时），从不通过 shell 字符串拼接。
+- Only regular files validated by the `content_safety` gate are accepted;
+  directories, FIFOs, sockets, device nodes, and Windows reparse points never
+  reach an opener.
+- Repository and dependency reads preserve no-follow semantics; symlinks in Git
+  Changes display link target text and cannot open their targets externally.
+- All Files preserves its explicit follow-final-symlink workflow, but must
+  canonicalize to a regular file target and reclassify/revalidate that target;
+  the opener receives the canonical target path rather than the link alias.
+- If the safety policy rejects the target, canonicalization fails, or the target
+  changes during inspection, the request is blocked.
+- Platform commands receive absolute paths as discrete argv arguments with `--`
+  where supported, never concatenated shell strings.
 
-## 5. 状态机
+## 5. State Machine
 
 ```text
 Idle
-  -- Enter / double-click / o / [Open] --> Classifying(generation, target)
-       | unsafe/active/mismatch ----------> Blocked(message) --> Idle
-       | unknown regular -----------------> AwaitingConfirmation(token)
-       | eligible + no desktop -----------> Unavailable(message) --> Idle
-       | eligible ------------------------> Launching(fingerprint)
-                                               | opened --> Opened(status) --> Idle
-                                               | failed --> Failed(status) --> Idle
+  -- o / [Open] / context menu "Open externally" --> Classifying(generation, target)
+       | unsafe/active/mismatch -------------------> Blocked(message) --> Idle
+       | unknown regular --------------------------> AwaitingConfirmation(token)
+       | eligible + no desktop --------------------> Unavailable(message) --> Idle
+       | eligible ---------------------------------> Launching(fingerprint)
+                                                        | opened --> Opened(status) --> Idle
+                                                        | failed --> Failed(status) --> Idle
 
 AwaitingConfirmation
   -- o / [Open anyway] + same identity --> Revalidate --> Launching
@@ -183,170 +242,258 @@ AwaitingConfirmation
   -- selection/file/time changes --------> Idle
 ```
 
-不变量：
+Invariants:
 
-- UI 只提交 intent；`Classifying`、`Revalidate` 和 `Launching` 全在 background runtime；
-- 每个请求携带 generation；旧 completion 不能覆盖新选择或新提示；
-- 同一 fingerprint 在请求 active 或成功后的 500 ms 内去重，防止 key repeat / 连续双击启动
-  多个应用；
-- opener `Opened` 只表示系统接受了交接，不表示应用成功渲染文件；
-- 选择文件不会自动进入状态机。
+- The UI submits intent only; `Classifying`, `Revalidate`, and `Launching` all
+  execute on the background runtime.
+- Every request carries a generation; stale completions never overwrite newer
+  selections or prompts.
+- Duplicate launches for the same fingerprint are deduplicated while in flight
+  and for 500 ms after success, preventing key repeat or rapid clicks from
+  spawning multiple external windows.
+- `Opened` reports only that the OS accepted the handoff, not that the external
+  app finished rendering the file.
+- Selecting a file or activating it into Lens Preview (`Enter` / double-click)
+  never enters this state machine.
 
-## 6. 文件 identity 与 TOCTOU
+## 6. File Identity and TOCTOU
 
-分类开始时通过安全句柄采集 `FileFingerprint`：
+Classification captures a `FileFingerprint` from the safe handle:
 
-- Unix：device、inode、file type、length、mtime/ctime（平台可用精度）；
-- Windows：volume serial、file index、attributes、length、last-write time，并拒绝 reparse；
-- 其他平台：保守 metadata fingerprint；无法证明稳定 identity 时至少进入确认或阻止。
+- **Unix**: device, inode, file type, length, and mtime/ctime (at platform
+  precision).
+- **Windows**: volume serial number, file index, attributes, length, and
+  last-write time, rejecting reparse points.
+- **Other platforms**: conservative metadata fingerprint; when stable identity
+  cannot be proven, fall back to confirmation or blocking.
 
-调用 opener 前重新以同一安全策略打开目标并比较 fingerprint；任何变化都取消请求并提示
-“file changed while opening”。对需要 signature/container 判断的格式，重验必须重新读取
-有界 probe，不能只比较扩展名。
+Before invoking the opener, Lens reopens the target under the same safety policy
+and compares `FileFingerprint`; any mismatch cancels the request and reports
+that the file changed while opening. For formats requiring signature or
+container inspection, revalidation re-reads the bounded probe rather than
+relying on the extension.
 
-系统 opener 最终仍会按路径重新打开文件，因此另一个进程可以在 Lens 重验完成后替换路径。
-V1 不通过临时副本改变用户看到的文件，也不假设 `/proc/self/fd` 跨平台可用；这个最后窗口
-不能被描述为原子安全。Lens 的保证是缩小并检测常见竞争、拒绝主动类型，而不是替宿主应用
-提供强制沙箱。
+Because platform openers ultimately open the file by path, another local process
+could still swap the path after Lens finishes revalidation. V1 does not copy
+files to temporary locations (which would mislead users about which file they
+are viewing) and does not assume `/proc/self/fd` portability; this final window
+is explicitly documented as non-atomic. Lens narrows and detects common races
+and blocks active types, rather than claiming to sandbox host applications.
 
-## 7. 跨平台 opener
+## 7. Cross-Platform Openers
 
-| 平台 | Adapter | 能力与失败语义 |
+| Platform | Adapter | Capability and Failure Semantics |
 | --- | --- | --- |
-| macOS | `open -- <absolute-path>` | 不经过 shell；启动后短暂观察快速非零退出 |
-| Windows | `ShellExecuteW("open", path)` | 不使用 `cmd /c start`；返回值 `<= 32` 为失败 |
-| Linux desktop | `xdg-open <path>`；仅 NotFound 时尝试 `gio open <path>` | 非空 `DISPLAY` 或 `WAYLAND_DISPLAY` 才尝试；非零退出不继续换 adapter |
-| 其他 | 无 | 返回 `Unavailable`，保留 Lens 内部预览 |
+| macOS | `open -- <absolute-path>` | Shell-free; briefly observes child for fast non-zero exit |
+| Windows | `ShellExecuteW("open", path)` | Never uses `cmd /c start`; return value `<= 32` indicates failure |
+| Linux desktop | `xdg-open <path>`; falls back to `gio open <path>` only on `NotFound` | Attempted only when `DISPLAY` or `WAYLAND_DISPLAY` is non-empty; non-zero exit does not retry another adapter |
+| Other | None | Returns `Unavailable` and retains Lens internal preview |
 
-Linux 的 `SSH_CONNECTION` 只是诊断信息：有 X11/Wayland forwarding 时可以打开；没有
-`DISPLAY`/`WAYLAND_DISPLAY` 时即使安装了 `xdg-open` 也不启动，避免落到文本浏览器或
-长时间挂起。macOS/Windows 仍以实际 API 结果为准。
+On Linux, `SSH_CONNECTION` is diagnostic only: sessions with X11/Wayland
+forwarding can still open files, whereas sessions without `DISPLAY` or
+`WAYLAND_DISPLAY` do not invoke `xdg-open` even if installed (preventing text
+browsers or hangs). macOS and Windows determine availability from actual launch
+results.
 
-opener 运行在 worker 中。POSIX adapter 最多观察 1 秒快速失败；超过窗口视为已交接，由
-独立 reaper 回收 child。stdout/stderr/stdin 都关闭或定向到 null，不污染 TUI。
+Openers execute on the background worker. POSIX adapters observe the spawned
+process for up to 1 second to catch immediate launch failures; after that window
+the launch is treated as handed off and reaped by a dedicated reaper thread.
+`stdin`, `stdout`, and `stderr` are redirected to null so child processes cannot
+corrupt the TUI.
 
-## 8. 无桌面与 fallback
+## 8. Headless Mode and Fallbacks
 
-- 系统打开不可用时，原有 Lens 内部预览保持不变；
-- 已验证图片显示明确提示，只有用户再按 `i` 才生成有界 TrueColor 半块像素；
-- PDF、DOCX、文本继续使用现有 Content 预览，不渲染字符画，不自动调用转换器；
-- 没有内部 provider 的文件显示“系统 opener 不可用且 Lens 暂无内部预览”，并可复制真实
-  路径；
-- `TERM=dumb` 时图片 fallback 也明确不可用；不把灰阶 ASCII 描述成正确图片预览。
+- When system opening is unavailable, the existing Lens internal preview remains
+  intact.
+- Verified images display an explicit prompt and render bounded TrueColor
+  half-block pixels only after the user presses `i`.
+- PDF, DOCX, and text files stay on their existing Content preview without
+  ASCII art or automatic external converters.
+- Files lacking an internal provider report that the system opener is
+  unavailable and no internal preview exists, while keeping path copy (`y`/`Y`)
+  available.
+- Under `TERM=dumb`, terminal image fallback is also explicitly unavailable;
+  grayscale ASCII is never presented as an accurate image preview.
 
-## 9. 性能与并发预算
+## 9. Performance and Concurrency Budgets
 
-- 系统打开不得为了确认资格再次完整提取 PDF 全页文本或完整渲染 DOCX；分类器最多读取
-  固定 probe，并对 OOXML 中央目录/必要 content type 使用 entry、总字节和 deadline 上限；
-- 图片只读 header；媒体/archive 只读 signature 所需前后小块；未知大文件不读完整内容；
-- 分类结果可以复用当前 preview snapshot 的 typed evidence，但必须在打开前重验文件
-  fingerprint；显示文本不能作为安全 evidence；
-- App 使用独立 `external_open_requests` generation；worker queue 只保留最新 pending 请求；
-- 同目标并发 intent 合并，selection 变化取消 pending confirmation；
-- UI thread 不做 metadata、canonicalize、文件读取、进程启动或等待；
-- 每类 probe 的字节、entry、嵌套深度、分配和 wall-time 上限必须是常量并有确定性单测；
-- 性能验收记录 cold classification、warm evidence reuse、输入字节和 wall time，但不使用脆弱的
-  毫秒级 CI hard assertion。
+- System open never performs full-page PDF extraction or full DOCX body
+  rendering just to classify eligibility; the classifier reads only fixed probes
+  and enforces entry, byte, and deadline caps on OOXML central directories and
+  required content-type parts.
+- Images read headers only; media and archives inspect only small signature
+  windows; large unknown files are never read in full.
+- Classification may reuse typed evidence from the current preview snapshot, but
+  must still revalidate `FileFingerprint` before launch; rendered display text
+  never serves as security evidence.
+- `App` tracks an independent `external_open_requests` generation, and the
+  worker queue keeps only the latest pending request.
+- Concurrent intents for the same target coalesce, and selection changes cancel
+  any pending confirmation.
+- The UI thread performs zero metadata calls, canonicalization, file reads,
+  process spawns, or waits.
+- Every probe byte cap, entry cap, nesting depth, allocation cap, and wall-time
+  limit is a constant backed by deterministic unit tests.
+- Performance verification records cold classification, warm evidence reuse,
+  bytes read, and wall time without brittle millisecond CI assertions.
 
-## 10. 代码职责
+## 10. Code Responsibilities
 
 ```text
 src/app.rs
-  统一 intent、焦点/选中目标、confirmation token、generation、状态反馈
+  Unified external-open intent (`o`, `[Open]`, context menu "Open externally"),
+  Tree preview activation (`Enter`, double-click), `Alt+click` directory
+  re-rooting, confirmation tokens, generations, and status feedback
 
 src/ui.rs
-  directory row / file double-click hit region、[Open] / [Open anyway]、footer 提示
+  Tree directory/file hit regions, tree right-click context menu,
+  Content header `[Open]` / `[Open anyway]` hit regions, and footer hints
 
 src/runtime.rs
-  ExternalOpenRequest queue、target resolve、background classify/revalidate、stale reject
+  ExternalOpenRequest queue, target resolution, background classification and
+  revalidation, and stale-completion rejection
 
-src/system_preview.rs（当前承载通用 external-open policy 与 platform adapters）
-  ExternalOpenClassifier、FileFingerprint、risk policy、platform opener adapters
+src/system_preview.rs
+  ExternalOpenClassifier, FileFingerprint, active-type policy, and platform
+  opener adapters
 
 src/preview/*
-  继续负责内部有界预览；可提供 internal typed evidence，但不直接启动系统应用
+  Bounded internal previews; may expose internal typed evidence, never launches
+  host applications
 ```
 
-当前内部 completion 使用 typed outcome；策略/重验拒绝通过外层 `Result::Err` 传递并统一显示
-为 `System open blocked`：
+Internal completions use a typed outcome enum; policy and revalidation
+rejections surface through the outer `Result::Err` and render uniformly as
+`System open blocked`:
 
 ```rust,ignore
 enum ExternalOpenOutcome {
     Opened,
-    ConfirmationRequired { token: ConfirmationToken, detected: Option<FileType> },
+    ConfirmationRequired { fingerprint: FileFingerprint, detected: String },
     Unavailable { reason: String, image_fallback: bool },
     Failed { reason: String, image_fallback: bool },
 }
 ```
 
-安全决策使用 enum；只有展示层把它净化并格式化为字符串。V1 不要求修改公开的
-`PreviewProvider` API，避免把宿主进程启动 authority 暴露给第三方 provider。
+Security decisions remain strongly typed enums; only the presentation layer
+sanitizes and formats them into display strings. V1 intentionally avoids
+changing the public `PreviewProvider` API so host-process launch authority is
+never exposed to third-party providers.
 
-## 11. 第一波实现顺序
+## 11. Implementation Sequence
 
-1. 将现有 image-only `request_system_image_preview` / external queue 重命名并重构成通用
-   External Open intent 与 typed outcome；保留图片 `i` fallback；
-2. 实现 classifier、主动类型基线、常见被动格式 probe、fingerprint 和重验；
-3. 接入 `o`，验证 PDF/DOCX/文本与图片使用同一 runtime path；
-4. 修改 Tree `Enter` / 目录单击 / 文件双击语义并增加稳定 identity 防抖；
-5. 增加 Content `[Open]` / `[Open anyway]` hit region 与窄屏文案；
-6. 实现 macOS、Linux、Windows adapter 与 headless 分支；
-7. 更新 README、Preview Provider 文档、测试门禁和 PTY E2E；
-8. 运行 `make fmt-check`、`make check`、`make lint`、`make test`、`make ci`、`make coverage`，
-   再执行用户要求的 `make install`。
+Wave 1 landed in the following order, followed by the tree-activation refinement:
 
-## 12. 测试矩阵
+1. Refactored the image-only `request_system_image_preview` queue into a unified
+   External Open intent and typed outcome while preserving the `i` image
+   fallback.
+2. Implemented the classifier, active-type blocklist, passive format probes,
+   `FileFingerprint`, and pre-launch revalidation.
+3. Wired `o` so PDF, DOCX, text, and images share one runtime pipeline.
+4. Established single-click directory expand/collapse and stable row-identity
+   double-click tracking in the tree; refined tree `Enter` and file double-click
+   to open Lens Preview while routing external system open exclusively through
+   `o`, Content header `[Open]`, and the tree right-click context menu ("Open
+   externally"), and added `Alt+click` on directories to re-root the active
+   Files tab.
+5. Added Content header `[Open]` / `[Open anyway]` hit regions and narrow-width
+   labels.
+6. Implemented macOS, Linux, and Windows adapters plus headless fallback paths.
+7. Updated `README.md`, preview-provider docs, test gates, and production PTY
+   E2E scenarios.
+8. Ran `make fmt-check`, `make check`, `make lint`, `make test`, `make ci`, and
+   `make coverage`.
+
+## 12. Test Matrix
 
 ### Unit
 
-- classifier：直接、确认、active、mismatch、unsafe path 六类结果；
-- 主动后缀大小写、多后缀、shebang、Unix executable bit、PE/ELF/Mach-O magic；
-- PDF/image/OOXML 正确与伪装、polyglot、macro content type、损坏/超预算 container；
-- fingerprint 相同/变化、确认 token identity/expiry/invalidation；
-- Linux desktop/headless、adapter NotFound fallback、非零退出不 fallback；
-- shell-free 参数、以 `-` 开头和包含空格/引号/换行的路径；
-- request dedupe、generation stale completion、快速失败窗口。
+- Classifier outcomes across all six variants: direct passive, confirmation
+  required, active blocked, mismatch blocked, unsafe path blocked, unavailable.
+- Active extensions (case-insensitive), multi-suffix names, shebangs, Unix
+  executable bits, and PE/ELF/Mach-O magic bytes.
+- Valid and disguised PDF/image/OOXML files, polyglots, macro content types, and
+  corrupt or over-budget containers.
+- Matching and mutated `FileFingerprint`s; confirmation token identity,
+  15-second expiry, and invalidation.
+- Linux desktop/headless detection, `NotFound` fallback from `xdg-open` to
+  `gio open`, and non-fallback on non-zero exit.
+- Shell-free argv handling, including filenames starting with `-` or containing
+  spaces, quotes, or newlines.
+- Request deduplication, stale generation rejection, and the 1-second fast-fail
+  observation window.
 
-### App / UI integration
+### App / UI Integration
 
-- Tree 目录/容器行任意位置单击展开或折叠，文件单击只选择；
-- 文件 `Enter`、双击、`o`、`[Open]` 产生相同 request；
-- Content `Enter` 仍切换 fold，popup `Enter` 不触发系统打开；
-- Git Changes 选择仍加载 diff，Tree `Enter` 打开存在文件，deleted/pointer 被禁用；
-- 未知格式的双击/Enter 不确认，只有 `o` / `[Open anyway]` 能确认；
-- 标题栏按钮与 mouse hitbox 在窄屏、resize、滚动后保持一致；
-- 选择变化、文件变化和超时取消确认；重复 Enter/double-click 只启动一次；
-- opener unavailable：图片提供显式 `i`，PDF/DOCX 保留内部预览且不提供字符画。
+- Clicking anywhere on a tree directory/container row expands or collapses it;
+  single-clicking a file row selects it; `Alt+click` on a directory re-roots the
+  active Files tab.
+- Tree `Enter` and file double-click open Lens Preview (never launching an
+  external app), while `o`, Content header `[Open]`, and the tree right-click
+  context menu ("Open externally") submit the unified external-open request.
+- Content `Enter` continues to toggle folding, and popup `Enter` never triggers
+  system open.
+- Git Changes selection still loads diffs; `Enter` opens Lens Preview, and
+  external open is enabled for existing files while disabled for deleted entries
+  and submodule pointers.
+- Unknown regular files cannot be confirmed via `Enter`, double-click, or key
+  repeat; only a second `o` or `[Open anyway]` confirms.
+- Header button hitboxes stay aligned across narrow widths, resizes, and
+  scrolling.
+- Selection changes, file changes, and timeout invalidate confirmation; repeated
+  `o` / `[Open]` requests deduplicate cleanly.
+- When the opener is unavailable, images offer explicit `i` fallback while PDF
+  and DOCX retain internal previews without ASCII art.
 
-### Production PTY / platform
+### Production PTY / Platform
 
-- 使用隔离 stub opener，绝不在测试中启动真实桌面应用；
-- 完整场景覆盖 PDF：选择 -> 内部预览 -> `o` -> opened status；
-- 图片 headless/failure：metadata -> `o` -> prompt -> `i` / `Esc`；
-- 未知文件：第一次激活提示，`Enter`/双击不确认，`o` 再确认；
-- 伪装脚本：所有入口均 blocked，stub opener 的调用计数保持 0；
-- Linux/macOS 跑 PTY；Windows 通过 adapter unit/integration、locked check 和 package gate。
+- Uses an isolated stub opener so tests never launch real host desktop apps.
+- Covers PDF flow: select -> internal preview -> `o` / `[Open]` / context menu
+  "Open externally" -> opened status.
+- Covers tree activation flow: `Enter` and file double-click open Lens Preview
+  without invoking the stub opener.
+- Covers headless/failing image flow: metadata -> `o` -> prompt -> `i` / `Esc`.
+- Covers unknown regular file: first `o` prompts, `Enter`/double-click does not
+  confirm, second `o` or `[Open anyway]` confirms.
+- Covers disguised scripts: blocked from all external-open entry points with
+  stub opener invocation count remaining 0.
+- Linux and macOS run PTY E2E; Windows runs adapter unit/integration tests,
+  locked check, and package verification.
 
-## 13. 非目标
+## 13. Non-Goals
 
-- OCR、PDF/DOCX 原版式分页渲染、Office 编辑能力；
-- `Open With…` 应用选择器、最近使用应用、文件关联管理；
-- 执行脚本、安装包、应用 bundle、快捷方式或 macro 文档的 override；
-- 为宿主默认应用提供沙箱、恶意文档查杀或漏洞检测保证；
-- Kitty/Sixel/iTerm 等私有图像协议自动探测；
-- 通过临时副本、上传或网络服务打开文件；
-- 在 Search popup 内增加另一套系统打开快捷键。
+- OCR, native paginated PDF/DOCX layout rendering, or Office editing.
+- `Open With...` app pickers, recent-app lists, or file-association editors.
+- Overrides to execute scripts, installers, app bundles, shortcuts, or macro
+  documents.
+- Sandboxing host default apps, malware scanning, or document exploit detection.
+- Automatic probing for proprietary terminal image protocols (Kitty, Sixel,
+  iTerm).
+- Opening files via temporary copies, uploads, or network services.
+- Separate external-open shortcuts inside Search popups.
 
-## 14. 完成标准
+## 14. Completion Criteria
 
-V1 只有同时满足以下条件才算完成：
+V1 is complete only when all of the following hold:
 
-- PDF、图片、DOCX 和普通文本从 `o`、Tree `Enter`、双击与 `[Open]` 进入同一 runtime 动作；
-- Tree 目录单击、文件双击和键盘展开语义无回归；
-- 主动类型、伪装脚本、mismatch、特殊文件和路径变化不会到达 platform opener；
-- 未知格式有不可被双击/按键 repeat 越过的显式确认；
-- macOS、Windows、Linux desktop/headless 的结果与错误可见；
-- 分类和重验有界、后台执行、重复请求合并、stale completion 被拒绝；
-- 文档、unit、App integration、真实 PTY 和 coverage 同步更新；
-- 原样门禁失败与组件级通过分别报告，不把隔离复跑改写成聚合门禁全绿；
-- 未经用户明确授权不 commit、push 或创建 PR。
+- PDF, image, DOCX, and plain text files share the same App/Runtime
+  external-open action via `o`, Content header `[Open]`, and the tree
+  right-click context menu ("Open externally").
+- Tree directory single-click expand/collapse, `Alt+click` directory re-rooting,
+  and `Enter` / file double-click Lens Preview activation work with zero
+  regression.
+- Active types, disguised scripts, format mismatches, special files, and
+  mutated files never reach a platform opener.
+- Unknown regular files require explicit confirmation via a second `o` or
+  `[Open anyway]` that cannot be bypassed by `Enter`, double-click, or key
+  repeat.
+- macOS, Windows, and Linux desktop/headless outcomes and errors are clearly
+  visible in the UI.
+- Classification and revalidation are bounded, background-executed,
+  deduplicated, and guarded against stale completions.
+- Documentation, unit tests, App integration tests, production PTY scenarios,
+  and coverage gates are updated together.
+- Unmodified aggregate gate failures and component-level passes are reported
+  separately without rewriting isolated reruns as an all-green aggregate run.
+- No commits, pushes, or pull requests are performed without explicit user
+  authorization.

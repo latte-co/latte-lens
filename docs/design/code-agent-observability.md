@@ -1,30 +1,30 @@
-# Latte Lens Code Agent 可观测性设计：Session Metadata、Live Hooks 与 Read-only Providers
+# Latte Lens Code Agent Observability Design: Session Metadata, Live Hooks, and Read-Only Providers
 
-## 1. 核心决策
+## 1. Core Decisions
 
-首期方案不保存完整 Hook 事件历史，也不要求常驻 lensd。
+The initial design does not persist full Hook event history and does not require a resident `lensd` daemon.
 
-首期方案支持两类采集入口、三条数据路径：
+The initial design supports two classes of acquisition entry points across three data paths:
 
 ~~~text
-Instrumented emitter，Lens 未启动：
+Instrumented emitter, Lens not running:
 vendor hook/plugin
 → latte-lens hook + registered CodeAgentAdapter
 → AgentObservation allowlist
-→ 有界更新 Session Metadata Beacon
+→ bounded update to Session Metadata Beacon
 → exit 0
 
-Instrumented emitter，Lens 已启动：
+Instrumented emitter, Lens running:
 vendor hook/plugin
 → latte-lens hook + registered CodeAgentAdapter
 → AgentObservation allowlist
-→ 仅当前用户可访问的本地 IPC
+→ current-user-only local IPC
 → Lens bounded AgentRuntime
 → in-memory reducer
 → Agents TUI
-→ 合并、限频更新 Session Metadata Beacon
+→ coalesced, rate-limited update to Session Metadata Beacon
 
-Read-only provider，Lens 已启动：
+Read-only provider, Lens running:
 Terminal multiplexer / vendor server / local control plane
 → ObservationProvider
 → InstanceContract negotiation
@@ -34,78 +34,78 @@ Terminal multiplexer / vendor server / local control plane
 → Agents TUI
 ~~~
 
-首期方案的磁盘状态是一个有损、覆盖写、固定上限的 session index，不是 event log、transcript、审计库或历史数据库。
+On-disk state in the initial design is a lossy, overwrite-in-place, fixed-cap session index — not an event log, transcript, audit store, or historical database.
 
-首期方案不包含完整事件的离线 spool、replay、checkpoint、sealed-segment compression，以及跨重启的 changes/artifacts 恢复。这些能力纳入历史增强方案，不是首期实现的前置条件。
+The initial design excludes offline full-event spooling, replay, checkpointing, sealed-segment compression, and cross-restart restoration of changes or artifacts. Those capabilities belong to a separate history enhancement plan and are not prerequisites for initial implementation.
 
-Read-only provider 只在 Lens 运行期间工作。Lens 不会为了补全状态而启动外部 runtime、vendor server 或 Code Agent，不 attach 已有进程，也不会把 provider 的外部状态持久化成完整历史。Provider 断开、事件出现 Gap 或 epoch 变化时，Lens 通过有界 snapshot reconcile 恢复当前视图；无法恢复时显式降级为 Partial。
+Read-only providers operate only while Lens is running. Lens never starts external runtimes, vendor servers, or Code Agents to fill gaps in state, never attaches to existing processes, and never persists external provider state as full history. When a provider disconnects, experiences a stream `Gap`, or changes epoch, Lens recovers its current view via a bounded snapshot reconcile; if recovery fails, it explicitly degrades to `Partial`.
 
-### 1.1 SessionStart 不是唯一入口
+### 1.1 SessionStart Is Not the Only Entry Point
 
-只要某个 Hook payload 能提供稳定 SessionRef，任何事件都可以创建或更新 session：
+Whenever a Hook payload carries a stable `SessionRef`, any event may create or update a session:
 
-- SessionStart；
-- UserPromptSubmit；
-- permission；
-- PreToolUse/PostToolUse；
-- Stop/StopFailure；
-- SubagentStart/SubagentStop；
-- vendor session status/error/diff；
-- 其他经过版本映射确认包含稳定 session identity 的 Hook。
+- `SessionStart`;
+- `UserPromptSubmit`;
+- permission events;
+- `PreToolUse`/`PostToolUse`;
+- `Stop`/`StopFailure`;
+- `SubagentStart`/`SubagentStop`;
+- vendor session status/error/diff events;
+- any other Hook confirmed by version mapping to carry a stable session identity.
 
-SessionStart 只提供更强的启动证据、启动时间和初始元数据。Lens 在 session 中途首次观察到其他事件时，必须创建 DiscoveredMidSession session，而不是等待永远不会再次发生的 SessionStart。
+`SessionStart` only supplies stronger start evidence, an actual start timestamp, and initial metadata. When Lens first observes any other event mid-session, it must create a `DiscoveredMidSession` session rather than waiting for a `SessionStart` that will never fire again.
 
-如果某类 Hook 没有稳定 session identity，它不能凭 cwd、最近一行 UI 或“当前唯一 session”进行猜测绑定；它只能成为 live diagnostic 或被安全忽略。
+If a Hook class lacks a stable session identity, it must never guess a binding using `cwd`, the most recent UI row, or "the only active session"; it may only emit a live diagnostic or be safely ignored.
 
-### 1.2 首期范围
+### 1.2 Initial Scope
 
-- Lens 启动后实时观察 session、agent/subagent、turn、permission、tool activity。
-- Lens 未启动时保存有限 session/agent 摘要。
-- Lens 晚于 Agent 启动时，从 metadata index 发现此前被 Hook 观察过的 session。
-- 任意带 SessionRef 的 Hook 都能建立 session。
-- Lens 在线后把 MetadataOnly session 升级为 LiveObserved。
-- Lens 在线后可以从 read-only provider 获取有界 current snapshot，并用增量 event 保持收敛。
-- Live changes、文档和链接 artifact 具有 provenance、scope 和 confidence。
-- Hook 快速、fail-open、本地、metadata-only，不控制 Agent。
-- Codex、Claude Code、OpenCode、TraeX 通过同一规范化协议扩展，但采集模式和证据等级可以不同。
+- Real-time observation of sessions, agents/subagents, turns, permissions, and tool activity while Lens is running.
+- Bounded session/agent summary persistence when Lens is not running.
+- Discovery from the metadata index of sessions previously observed by Hooks when Lens starts after an Agent.
+- Session creation from any Hook carrying a `SessionRef`.
+- Promotion of `MetadataOnly` sessions to `LiveObserved` once Lens comes online.
+- Bounded current snapshots from read-only providers while Lens is online, kept converged by incremental events.
+- Live changes, documents, and linked artifacts carrying provenance, scope, and confidence.
+- Fast, fail-open, local, metadata-only Hooks that never control the Agent.
+- Codex, Claude Code, OpenCode, and TraeX extending through the same normalized protocol while allowing distinct acquisition modes and evidence tiers.
 
-### 1.3 首期非目标
+### 1.3 Initial Non-Goals
 
-- Lens 未启动时不保存 turn/tool/change/artifact 事件。
-- Lens 重启后不恢复之前的完整 live timeline。
-- 不提供当前系统中所有运行中 Code Agent 的完整清单。
-- 不把 terminal pane、OS process 或 provider instance 数量直接称为 session 数量。
-- 已经运行但 Lens 启动后没有再触发 Hook 的 session，不会被实时确认。
-- 仅当可用 provider 的 snapshot 覆盖该 session 时，上述 Hook 缺口才可能被补充；缺少稳定 SessionRef 时仍不得猜测合并。
-- MetadataOnly 不能证明进程仍在运行。
-- 不把 Stop 当成 SessionEnd。
-- 不把 workspace Git diff 冒充 session 的精确 change。
-- 不持久化 prompt、response、tool input/output、command、diff、正文、transcript 或 token。
-- 不安装常驻 daemon。
-- 不 attach、注入或接管已经运行的 Agent。
+- No persistence of turn, tool, change, or artifact events when Lens is not running.
+- No restoration of prior complete live timelines after Lens restarts.
+- No guarantee of a complete inventory of all running Code Agents on the system.
+- Never presenting terminal pane, OS process, or provider instance counts as session counts.
+- Sessions already running that do not trigger another Hook after Lens starts are not confirmed live.
+- That Hook gap can only be supplemented when an available provider's snapshot covers the session; absent a stable `SessionRef`, speculative merging remains forbidden.
+- `MetadataOnly` cannot prove that a process is still running.
+- Never treating `Stop` as `SessionEnd`.
+- Never presenting workspace Git diff as exact per-session changes.
+- Never persisting prompts, responses, tool inputs/outputs, commands, diffs, message bodies, transcripts, or tokens.
+- No resident daemon installation.
+- No attaching to, injecting into, or taking over already-running Agents.
 
-## 2. 产品语义
+## 2. Product Semantics
 
-### 2.1 UI 展示的是 Observed Sessions
+### 2.1 The UI Displays Observed Sessions
 
-首期方案的计数定义为：
+Counts in the initial design are defined as:
 
-> selected workspace 中，在 metadata retention 内曾被 Hook 观察，或自 Lens 本次启动后被 live Hook/provider envelope 观察到的 sessions。
+> Sessions in the selected workspace that were observed by Hooks within the metadata retention window, or observed via live Hook/provider envelopes since this Lens instance started.
 
-它不是操作系统进程总数，也不是 vendor 的 authoritative running-session inventory。
+This is neither the OS process count nor a vendor's authoritative running-session inventory.
 
-UI 必须显示：
+The UI must display:
 
-- known_count：metadata/live 已知 session 数；
-- live_count：Lens 本次运行期间收到 live Hook/provider evidence 且尚未 stale 的 session 数；
-- visible_count：当前过滤后可见数；
-- completeness：MetadataOnly、LivePartial 或 LiveObserved；
-- observing_since：当前 Lens 最早开始 live observation 的时间；detail 中按 observer/instance 分别显示；
-- truncated：metadata/agent 上限是否触发。
+- `known_count`: number of sessions known from metadata or live observation;
+- `live_count`: number of sessions that have received live Hook/provider evidence during this Lens run and are not yet stale;
+- `visible_count`: number of sessions visible under the current filter;
+- `completeness`: `MetadataOnly`, `LivePartial`, or `LiveObserved`;
+- `observing_since`: earliest time this Lens instance began live observation; shown per observer/instance in detail view;
+- `truncated`: whether metadata or agent caps were hit.
 
-不得把 known_count 标成“正在运行的总 session 数”。
+`known_count` must never be labeled as "total running sessions."
 
-### 2.2 Session 的五个独立维度
+### 2.2 Five Independent Session Dimensions
 
 ~~~rust
 enum SessionDiscovery {
@@ -143,19 +143,19 @@ enum ObservationFreshness {
 }
 ~~~
 
-五个维度不能折叠：
+These five dimensions must not be collapsed:
 
-- Discovery 描述是否看到了真实启动证据。
-- ObservationMode 描述信息来自 metadata 还是 Lens 本次运行期间的 live Hook/provider observation。
-- Lifecycle 只描述 session 是否仍然开放、已经结束或失败。
-- Activity 描述最近可靠证据中的 Working、WaitingPermission 或 Idle。
-- Freshness 描述当前 activity/lifecycle evidence 是否仍在有效期内。
+- `Discovery` indicates whether real start evidence was observed.
+- `ObservationMode` indicates whether information comes from metadata or live Hook/provider observation during this Lens run.
+- `Lifecycle` describes only whether the session is still open, ended, or failed.
+- `Activity` describes `Working`, `WaitingPermission`, or `Idle` from the latest reliable evidence.
+- `Freshness` describes whether current activity/lifecycle evidence is still within its validity window.
 
-first_observed_at 不能冒充真实 started_at。MetadataOnly 不能直接标记 Working；没有 terminal 只表示“结束未知”。TTL 到期只能把 Freshness 变为 Stale，并让过期 activity 回退为 Unknown，不能把 Lifecycle 改成 Ended、Failed 或其他终态。
+`first_observed_at` must never masquerade as a real `started_at`. `MetadataOnly` must never directly render as `Working`; absence of terminal evidence means only "ending unknown." TTL expiration may only transition `Freshness` to `Stale` and fall expired `Activity` back to `Unknown` — it must never change `Lifecycle` to `Ended`, `Failed`, or any other terminal state.
 
-### 2.3 历史覆盖
+### 2.3 Historical Coverage
 
-每个 session row 都带 coverage：
+Every session row carries coverage metadata:
 
 ~~~rust
 struct ObservationCoverage {
@@ -180,114 +180,114 @@ struct ObserverCoverage {
 }
 ~~~
 
-UI 示例：
+UI example:
 
 ~~~text
 Codex · Metadata only
-首次观察：10:12
-真实启动：未知
-最后观察：10:31
-Live 观察：尚未开始
+First observed: 10:12
+Actual start: Unknown
+Last observed: 10:31
+Live observation: Not started
 
 Codex · Live · Partial
-首次观察：10:12
-Live 观察自：10:35
-最近收敛：10:36 · snapshot partial
-之前的 turn/change/artifact 不可用
+First observed: 10:12
+Live observing since: 10:35
+Last reconciled: 10:36 · snapshot partial
+Earlier turn/change/artifact history unavailable
 ~~~
 
-## 3. 可行性证据
+## 3. Feasibility Evidence
 
-### 3.1 Codex Hook 验证
+### 3.1 Codex Hook Verification
 
-在 Codex CLI 0.144.3 上，普通 codex exec 使用临时、显式 trusted 项目配置，无 app-server，真实触发：
+On Codex CLI 0.144.3, a standard `codex exec` run using a temporary, explicitly trusted project configuration with no `app-server` fired in practice:
 
 ~~~text
 SessionStart → UserPromptSubmit → Stop
 ~~~
 
-安全化记录分别为 206 B、226 B、214 B，包含一致的 hashed session/turn identity；没有 prompt、response、tool input/output、transcript path、assistant body、raw cwd、authorization 或 token。
+The sanitized records were 206 B, 226 B, and 214 B respectively, carrying consistent hashed session/turn identities with zero prompt, response, tool input/output, transcript path, assistant body, raw `cwd`, authorization header, or token data.
 
-验证结果还表明：
+Verification also showed:
 
-- project config trust 与 hook-definition trust 是两个不同边界；
-- 64 KiB 输入上限和 metadata allowlist 可行；
-- Hook 失败可以 exit 0 且 stdout/stderr 为空；
-- SessionStart、UserPromptSubmit、Stop 都能提供 session 关联证据。
+- project config trust and hook-definition trust are two distinct boundaries;
+- the 64 KiB input cap and metadata allowlist are practical;
+- failing Hooks can exit 0 with empty stdout/stderr;
+- `SessionStart`, `UserPromptSubmit`, and `Stop` all carry session-correlation evidence.
 
-现有证据尚未覆盖：
+Current evidence does not yet cover:
 
-- Codex binary 的完整 turn/tool/permission/subagent 触发矩阵；
-- Codex exact file change；
-- 跨平台、跨 Codex 版本的真实触发验证；
-- Codex Hook 的显式、可逆安装器；
-- 任意 Hook 都必然带完整 SessionRef。
+- the complete turn/tool/permission/subagent firing matrix of the Codex binary;
+- exact Codex file changes;
+- live trigger verification across platforms and Codex versions;
+- an explicit, reversible Codex Hook installer (covered later by `latte-lens hooks setup`, see §11.1);
+- a guarantee that every Hook event always includes a complete `SessionRef`.
 
-这些证据与后续 adapter UT、CLI/receiver E2E 共同支撑当前 `openai/codex-hook` 集成，但不能把 SessionStart canary 推断为完整 Codex 兼容矩阵，也不能推断其他 Code Agent 已经集成。
+Together with subsequent adapter unit tests and CLI/receiver E2E suites, this evidence underpins the current `openai/codex-hook` integration, but a `SessionStart` canary cannot be extrapolated into a full Codex compatibility matrix, nor into claims about other Code Agents.
 
-### 3.2 当前 Latte Lens 接入 seam
+### 3.2 Current Latte Lens Integration Seams
 
-现有代码可复用以下边界：
+Existing code provides reusable boundaries:
 
-- src/runtime.rs:177-257,288-301,354-449：generation、stale rejection、background worker/completion。
-- src/app.rs:43-57,549-570,2642-2660：row identity、registry 更新、App::poll_background reducer seam。
-- src/search.rs:95-138：现有 unbounded channel 不可复用。
-- src/preview.rs:187-250：registry/factory/priority 结构。
-- src/repo_graph.rs:19-57,252-273：RepoId、RepoPath、nested repository ownership。
-- Makefile:19-56：make ci、coverage、E2E、package gate。
+- `src/runtime.rs` (`RequestGeneration`, `RequestSlot`, `WorkerRuntime`): request generations, stale-result rejection, and background worker/completion handling.
+- `src/app.rs` (`App::poll_background`, row identities, preview registry wiring): reducer seam and UI view-model updates.
+- `src/search.rs` (`SearchRuntime`): existing unbounded search channel must **not** be reused.
+- `src/preview.rs` (`PreviewRegistry`): registry/factory/priority pattern.
+- `src/repo_graph.rs` (`RepoId`, `RepoPath`, `RepoGraph`): nested repository ownership.
+- `Makefile`: `make ci`, `make agent-ci`, coverage, E2E, and package gates.
 
-AgentRuntime 必须使用独立 bounded channel；src/ui.rs 只渲染 view model，不打开 metadata 文件、不监听 IPC、不调用 adapter。
+`AgentRuntime` must use its own bounded channels; `src/ui.rs` renders only the view model and never opens metadata files, listens on IPC, or calls adapters.
 
-### 3.3 聚合型终端运行时对照约束
+### 3.3 Aggregated Terminal Runtime Comparative Constraints
 
-聚合型终端运行时通常拥有 terminal pane、PTY、前台进程和屏幕缓冲区；Latte Lens 只观察用户已经运行的 Code Agent。因此这里只吸收可迁移的接口约束，不把 terminal ownership 当成 Lens 能力。
+Aggregated terminal runtimes typically own terminal panes, PTYs, foreground processes, and screen buffers; Latte Lens only observes Code Agents already launched by the user. We therefore adopt only transferable interface constraints without treating terminal ownership as a Lens capability.
 
-可迁移约束如下：
+Transferable constraints:
 
-| 聚合型运行时中的常见实现证据 | 对 Latte Lens core 的约束 |
+| Common implementation evidence in aggregated runtimes | Constraint on Latte Lens core |
 |---|---|
-| 状态、session identity 与 presentation metadata 使用不同事件 | session identity、lifecycle、presentation 必须是不同证据域；拿到 session ID 不自动获得状态 authority |
-| 同一 source 使用 seq 丢弃乱序报告 | EventId 去重之外还需要 observer stream sequence；两者不能互相替代 |
-| authority clear、agent release、metadata clear 都是显式操作 | 字段缺失只表示“没有新证据”，不得解释为清除或结束 |
-| presentation metadata 可以带 TTL | 临时状态需要显式有效期；到期只让证据失效，不合成 SessionEnd |
-| lifecycle hooks 只有覆盖完整时才成为状态 authority | InstanceContract/CapabilityClaim 必须同时表达 support 和 authority，不能只有布尔支持状态 |
-| Codex 集成只报告 session identity，状态来自 screen detection | Hook 机制相似不代表能力相同；每个 adapter 按真实覆盖声明能力 |
-| list snapshot 与 event subscription 在内部 sequence 上接续并用 entity snapshot 补偿 | Provider 接入必须 snapshot-first，event 只负责增量；Gap/Reset 后强制 reconcile |
-| 聚合记录同时区分 agent product 与 session evidence source | 被观察产品的 identity namespace 与 observer/provider identity 必须分开 |
-| screen-derived 与 hook-derived authority 按 entity 动态变化 | 能力协商必须是 per-instance/per-observation，不能只按 adapter/version 静态判断 |
-| explain 接口暴露 matched rule、fallback、skip reason 与 detector version | Lens 需要 bounded DecisionTrace，让 Partial/Unknown 可解释而不是只显示状态结果 |
+| Status, session identity, and presentation metadata arrive on distinct events | Session identity, lifecycle, and presentation must be distinct evidence domains; receiving a session ID does not grant state authority |
+| A single source uses sequence numbers to discard out-of-order reports | Observer stream sequence is needed alongside `EventId` deduplication; neither replaces the other |
+| Authority clear, agent release, and metadata clear are explicit operations | Missing fields mean only "no new evidence" and must never be interpreted as clear or termination |
+| Presentation metadata may carry a TTL | Ephemeral state requires an explicit validity window; expiry invalidates evidence only and never synthesizes `SessionEnd` |
+| Lifecycle hooks gain state authority only when coverage is complete | `InstanceContract`/`CapabilityClaim` must model both support and authority, not merely a boolean support flag |
+| Codex integration reports only session identity while status comes from screen detection | Similar Hook mechanics do not imply identical capabilities; each adapter declares capabilities based on real coverage |
+| List snapshots and event subscriptions stitch together on an internal sequence and repair via entity snapshots | Provider integration must be snapshot-first, with events carrying deltas; `Gap`/`Reset` forces reconciliation |
+| Aggregated records distinguish the agent product from the session evidence source | The observed product's identity namespace and the observer/provider identity must remain separate |
+| Screen-derived and hook-derived authority vary dynamically per entity | Capability negotiation must be per-instance / per-observation, not purely static by adapter/version |
+| Explain endpoints expose matched rules, fallbacks, skip reasons, and detector versions | Lens needs bounded `DecisionTrace` so `Partial`/`Unknown` states are explainable rather than opaque results |
 
-以下聚合型终端机制不能照搬：
+Mechanisms from aggregated terminal runtimes that must **not** be copied:
 
-- Lens 不拥有 pane/process/screen，不能用 pane id、前台进程或屏幕检测补全缺失的 Hook 状态。
-- 终端运行时可能为会话恢复保存 raw native session reference；Lens 不负责 resume，只保存 install-scoped HMAC key。
-- 终端运行时可能使用 Agent enum、source allowlist 和 source-specific resume match；Lens core 保持 ObserverId registry 与 SubjectNamespace value object，不增加 vendor 分支。
-- 通用 shell emitter 可能依赖临时文件、脚本运行时和较长 socket timeout；这不能满足 Lens Hook 的低开销目标。
-- pane 生命周期、pane revision 和 process exit 不是 vendor SessionEnd；它们只能成为 presence/activity evidence。
-- 可更新的 detection manifest 可以调整检测规则，但 Lens 不加载远程可执行 adapter。未来若支持 manifest，只允许声明式、签名或随版本发布的 bounded mapping。
+- Lens does not own panes, processes, or screen buffers, so it must never backfill missing Hook state via pane IDs, foreground processes, or screen inspection.
+- Terminal runtimes may store raw native session references to support session resume; Lens does not provide resume and stores only install-scoped HMAC keys.
+- Terminal runtimes may use an `Agent` enum, source allowlists, and source-specific resume matching; Lens core preserves an `ObserverId` registry and `SubjectNamespace` value objects with zero vendor branches.
+- Generic shell emitters may rely on temp files, scripting runtimes, and generous socket timeouts; those violate Lens Hook low-overhead targets.
+- Pane lifecycle, pane revision, and process exit are not vendor `SessionEnd`; they qualify only as presence/activity evidence.
+- Updatable detection manifests can tune detection rules, but Lens never loads remote executable adapters. Any future manifest support must be restricted to declarative, signed or release-bundled bounded mappings.
 
-聚合型运行时还说明“相同 Hook 格式”不等于“同一个 Agent”：TraeX 即使兼容部分 Codex Hook 形状，仍需要独立 SubjectNamespace 和能力声明。Lens 的复用单位是 decoder/helper，不是把不同产品折叠为同一个 subject。
+Aggregated runtimes also demonstrate that "shared Hook shape" does not imply "same Agent": even when TraeX shares parts of Codex's Hook format, it still requires its own `SubjectNamespace` and capability declaration. Lens's unit of reuse is a shared decoder/helper, never collapsing distinct products into one subject.
 
-聚合型终端运行时可以通过可选的 read-only bridge 作为 ObservationProvider，而不是 Lens 的依赖或真相源。建议能力映射如下：
+An aggregated terminal runtime may integrate as an optional read-only bridge via `ObservationProvider`, rather than acting as a dependency or source of truth for Lens. Recommended capability mapping:
 
-| 聚合型运行时 evidence | Lens capability |
+| Aggregated runtime evidence | Lens capability |
 |---|---|
-| agent/pane presence | Confirmed presence；不自动建立 session |
-| Working/Blocked/Idle | 默认 Observational；仅当该 pane 的完整 lifecycle hook authority 生效时可在 Activity domain 声明 Authoritative |
-| agent_session | Partial session identity；字段缺失时不得用 pane/cwd 猜测 SessionRef |
-| pane exit/Done | presence terminal evidence；不是 vendor SessionEnd |
-| cwd/foreground_cwd | Observed workspace locator，经 WorkspaceHint 安全映射后使用 |
-| subagent/change/artifact | Unsupported，除非未来 provider API 提供独立、可验证的证据 |
+| Agent/pane presence | `Confirmed` presence; does not automatically create a session |
+| `Working`/`Blocked`/`Idle` | `Observational` by default; may claim `Authoritative` in the `Activity` domain only when full lifecycle hook authority is active for that pane |
+| `agent_session` | `Partial` session identity; when absent, never guess a `SessionRef` from pane or `cwd` |
+| Pane exit / `Done` | Presence terminal evidence; not vendor `SessionEnd` |
+| `cwd`/`foreground_cwd` | Observed workspace locator, used only after safe `WorkspaceHint` keying |
+| `subagent`/`change`/`artifact` | `Unsupported`, unless a future provider API supplies independently verifiable evidence |
 
-因此聚合型 provider 适合验证 snapshot/event 收敛、observer/subject 分离和动态 authority，但不改变 OpenCode/Codex/Claude/TraeX 各自 adapter 的真实能力声明。
+An aggregated provider is therefore well suited to validating snapshot/event convergence, observer/subject separation, and dynamic authority, while leaving the real capability declarations of OpenCode, Codex, Claude Code, and TraeX adapters untouched.
 
-## 4. 首期端到端架构
+## 4. End-to-End Initial Architecture
 
 ~~~mermaid
 flowchart LR
     A["Codex / Claude / OpenCode / TraeX hooks"]
     H["Trusted Hook / Plugin"]
-    E["Future Adapter / Emitter"]
+    E["Additional Approved Adapters"]
     P["Terminal Runtime / Vendor Server / Local Control Plane"]
     O["Read-only ObservationProvider"]
     C["InstanceContract"]
@@ -302,77 +302,77 @@ flowchart LR
     E -->|"Lens absent / IPC failed"| M
     E -->|"Lens live"| I --> R --> D --> U
     P --> O --> C --> S --> R
-    D -->|"合并写 metadata"| M
+    D -->|"merged metadata writes"| M
     M -->|"startup bootstrap"| D
 ~~~
 
-两类采集入口最终都进入同一个 ObservationEnvelope、AdapterRegistry validation 和 AgentState；它们不共享外部连接实现。Hook path 追求短 deadline 和 fail-open，Provider path 在 Lens background runtime 内允许有界连接、snapshot、subscription 与 reconcile。
+Both acquisition entry points converge on the same `ObservationEnvelope`, `AdapterRegistry` validation, and `AgentState`, without sharing external connection implementations. The Hook path prioritizes short deadlines and fail-open behavior; the Provider path runs inside Lens's background runtime with bounded connections, snapshots, subscriptions, and reconciliation.
 
-### 4.1 Lens 未启动
+### 4.1 When Lens Is Not Running
 
-通用 Hook CLI 与未来 adapter 只做：
+The generic Hook CLI and future adapters perform only:
 
-1. 读取最多 64 KiB + 1 byte。
-2. 通过 CodeAgentAdapter 解码为 AgentObservation。
-3. ObservationDispatcher 尝试 live publish，得到 Unavailable。
-4. Dispatcher 通过 project_metadata 产生 delta；若能建立 SessionRef，通过 SessionMetadataStore.merge 更新对应 Session Metadata Beacon。
-5. exit 0。
+1. Read at most 64 KiB + 1 byte.
+2. Decode into `AgentObservation` via `CodeAgentAdapter`.
+3. `ObservationDispatcher` attempts live publication and receives `Unavailable`.
+4. The dispatcher projects a delta via `project_metadata`; if a `SessionRef` can be established, it updates the corresponding Session Metadata Beacon via `SessionMetadataStore.merge`.
+5. Exit 0.
 
-不写 turn/tool/change/artifact event，不创建 event spool。
+No turn, tool, change, or artifact events are written, and no event spool is created.
 
-### 4.2 Lens 已启动
+### 4.2 When Lens Is Running
 
-通用 Hook CLI 调用已注册 adapter，并优先尝试 local IPC：
+The generic Hook CLI invokes the registered adapter and tries local IPC first:
 
-1. 通过 CodeAgentAdapter 构造 AgentObservation。
-2. Hook 根据事件的精确 WorkspaceHint 读取有界 receiver registry，向所有选择同一目录的 Lens endpoint fan-out 同一个 EventId。
-3. 每个 Lens 独立校验 current-user peer、协议、contract 与 workspace membership 后返回 ACK。
-4. 所有匹配 receiver 均 ACK_ACCEPTED 时不再由 Hook 写 metadata；各 Lens 负责合并、限频更新 metadata。
-5. 没有 receiver、部分投递失败、NACK、timeout 或 version mismatch 时，降级为只更新 Session Metadata Beacon；其他 Lens 通过周期 metadata refresh 至少获得摘要状态。
-6. 所有路径 exit 0，stdout/stderr 为空。
+1. Build `AgentObservation` via `CodeAgentAdapter`.
+2. Using the event's exact `WorkspaceHint`, read the bounded receiver registry and fan out the same `EventId` to all Lens endpoints selecting that directory.
+3. Each Lens instance independently validates the current-user peer, protocol, contract, and workspace membership before returning an ACK.
+4. When all matching receivers return `ACK_ACCEPTED`, the Hook skips metadata writes; each Lens instance coalesces and rate-limits its own metadata updates.
+5. When no receiver exists, delivery partially fails, or a receiver returns NACK, timeout, or version mismatch, the Hook falls back to updating only the Session Metadata Beacon; other Lens instances still converge at least to summary state via periodic metadata refreshes.
+6. Every path exits 0 with empty stdout/stderr.
 
-完整 live event 只存在于 Lens 有界内存状态。首期方案不保存 timeline。
+Complete live events exist solely in Lens's bounded in-memory state. The initial design does not persist timelines.
 
-Read-only provider 不走 Hook IPC：
+Read-only providers bypass Hook IPC:
 
-1. AgentRuntime 在后台发现并 probe provider instance。
-2. AdapterRegistry 根据 probe 结果建立 InstanceContract。
-3. Provider 使用 subscribe-before-snapshot、cursor snapshot 或等价的无缝握手，得到 SnapshotEnvelope 与后续 EventEnvelope。
-4. Snapshot 先建立 current state，buffered event 再按 watermark/sequence 应用。
-5. Gap、Reset、epoch 变化或 provider reconnect 使 instance 进入 Reconciling；完成新 snapshot 前不得声称 Complete。
-6. Provider 不可用时保留其他 observer 的证据，并把对应 coverage 降级为 Partial/Unavailable。
+1. `AgentRuntime` discovers and probes provider instances in the background.
+2. `AdapterRegistry` establishes an `InstanceContract` from the probe result.
+3. The provider performs a seamless handshake (subscribe-before-snapshot, cursor snapshot, or equivalent) yielding `SnapshotEnvelope` and subsequent `EventEnvelope` streams.
+4. The snapshot establishes current state first; buffered events then apply relative to the watermark/sequence.
+5. `Gap`, `Reset`, epoch change, or provider reconnect transitions the instance into `Reconciling`; it must not claim `Complete` until a fresh snapshot finishes.
+6. When a provider becomes unavailable, evidence from other observers is preserved and the affected coverage degrades to `Partial`/`Unavailable`.
 
-### 4.3 Lens 启动
+### 4.3 Lens Startup
 
-顺序固定：
+Fixed startup sequence:
 
-1. 解析 selected workspace。
-2. 枚举匹配的 workspace metadata，并有界加载 session beacons。
-3. 构造 MetadataOnly rows。
-4. 启动独立 AgentRuntime 与 bounded channel。
-5. 为当前 Lens 实例生成 receiver ID，绑定独立、仅当前用户可访问的 IPC endpoint。
-6. 在 ephemeral receiver registry 发布带心跳和 TTL 的 workspace membership lease。
-7. 在 background runtime 中发现 provider instances，协商 InstanceContract，并启动各自的 snapshot/subscription handshake。
-8. 发布 receiver manifest、generation 与 heartbeat；provider 则分别发布自己的 instance epoch/readiness。
-9. 后续 Hook event 或 provider envelope 将对应 row 升级为 LiveObserved。
+1. Resolve the selected workspace.
+2. Enumerate matching workspace metadata and perform a bounded load of session beacons.
+3. Construct `MetadataOnly` rows.
+4. Start the dedicated `AgentRuntime` and its bounded channels.
+5. Generate a receiver ID for this Lens instance and bind an independent, current-user-only IPC endpoint.
+6. Publish a workspace-membership lease with heartbeat and TTL in the ephemeral receiver registry.
+7. Discover provider instances in the background runtime, negotiate `InstanceContract`s, and initiate each snapshot/subscription handshake.
+8. Publish the receiver manifest, generation, and heartbeat; providers independently publish their instance epochs and readiness.
+9. Subsequent Hook events or provider envelopes promote matching rows to `LiveObserved`.
 
-IPC endpoint 在 metadata bootstrap 完成前不得对 Hook 返回 ACK_ACCEPTED。
+The IPC endpoint must not return `ACK_ACCEPTED` to Hooks before metadata bootstrap completes.
 
-### 4.4 Lens 正常退出
+### 4.4 Normal Lens Shutdown
 
-1. endpoint 进入 draining，不再接受新 event。
-2. 新 Hook 降级为更新 metadata。
-3. Lens 有界 drain 已接收的 queue。
-4. 合并并写最后一批 session metadata。
-5. 取消 provider subscriptions 并关闭 read-only connections；不向 provider 或 Agent 写控制消息。
-6. 删除 receiver manifest 和 endpoint。
-7. 停止 receiver heartbeat。
+1. Transition the endpoint to draining and reject new events.
+2. New Hooks fall back to updating metadata.
+3. Boundedly drain already-queued events in Lens.
+4. Coalesce and flush the final batch of session metadata.
+5. Cancel provider subscriptions and close read-only connections; send no control messages to providers or Agents.
+6. Remove the receiver manifest and endpoint.
+7. Stop the receiver heartbeat.
 
-Lens crash 后 receiver lease 过期，后续 Hook 忽略 stale manifest，并在没有成功接收方时自动降级为更新 metadata。首期方案不恢复 crash 前尚未写入 metadata 的 live-only events。
+If Lens crashes, the receiver lease expires, subsequent Hooks ignore stale manifests, and when no live receiver succeeds they automatically fall back to updating metadata. The initial design does not recover live-only events that had not been flushed to metadata before a crash.
 
-## 5. 核心领域模型与身份
+## 5. Core Domain Model and Identity
 
-### 5.1 SessionRef 与 AgentRef
+### 5.1 SessionRef and AgentRef
 
 ~~~rust
 struct SessionRef {
@@ -416,15 +416,15 @@ struct ObserverDescriptor {
 }
 ~~~
 
-SubjectNamespace 表示被观察产品的 native identity namespace，例如 `openai/codex`、`anthropic/claude` 或 `bytedance/traex`。ObserverId 表示提供证据的入口，例如 `openai/codex-hook`、`opencode/server` 或 `terminal-runtime/socket`。两者都是 adapter 声明的稳定、有界命名空间字符串，不是 core enum；最长 64 字节，只允许小写 ASCII 字母、数字、`.`、`_`、`-` 和 `/`，第三方使用 `organization/name` 命名空间。Core 不按名称做 source-specific 分支。
+`SubjectNamespace` identifies the observed product's native identity namespace, such as `openai/codex`, `anthropic/claude-code`, or `bytedance/traex`. `ObserverId` identifies the evidence source entry point, such as `openai/codex-hook`, `opencode/server`, or `terminal-runtime/socket`. Both are adapter-declared, stable, bounded namespace strings — never core enums — capped at 64 bytes and restricted to lowercase ASCII letters, digits, `.`, `_`, `-`, and `/`, with third parties using `organization/name`. Core never branches on source names.
 
-Raw native session/agent ID 只允许短暂存在于 adapter decoder 的有界内存中。Adapter 在构造 SessionRef/AgentRef 前，必须通过 core 提供的 IdentityKeyer 按 `(SubjectNamespace, InstallId, AuthorityId, native_id)` 计算 install-scoped HMAC stable digest；AgentObservation、IPC、metadata 和日志都只携带 SessionKey/AgentKey。
+Raw native session/agent IDs may exist only transiently inside an adapter decoder's bounded memory. Before constructing `SessionRef`/`AgentRef`, an adapter must compute an install-scoped HMAC stable digest over `(SubjectNamespace, InstallId, AuthorityId, native_id)` via the core-provided `IdentityKeyer`; `AgentObservation`, IPC, metadata, and logs carry only `SessionKey`/`AgentKey`.
 
-两个 observer 只有在都能证明 native ID 属于同一 SubjectNamespace 和 AuthorityId 时，才能得到相同 SessionKey。例如某个聚合 provider 明确暴露 Codex native session reference 时，可以与 Codex Hook 合并；只有 pane id、cwd 或 agent label 时必须保持为独立 presence evidence。不同 subject、install 或 authority 的 ID 不能碰撞，也不能通过最近活动、cwd 或“当前唯一 session”猜测合并。
+Two observers produce the same `SessionKey` only when both can prove that the native ID belongs to the same `SubjectNamespace` and `AuthorityId`. For example, an aggregated provider explicitly exposing a Codex native session reference may merge with Codex Hooks; when only a pane ID, `cwd`, or agent label is available, it must remain independent presence evidence. IDs across distinct subjects, installs, or authorities never collide and must never be speculatively merged via recent activity, `cwd`, or "the sole current session."
 
-AuthorityId 表示 native identity 的真实作用域，例如同一 vendor install/account/control-plane，而不是 observer connection。Provider 无法证明与 direct Hook 属于同一 authority 时，IdentityKeyer 必须生成 observer-isolated AuthorityId；宁可显示两个 Partial rows，也不能误合并不同用户、容器、远端主机或沙箱中的同名 native ID。
+`AuthorityId` represents the real scope of native identity — such as a vendor install, account, or control plane — rather than an observer connection. When a provider cannot prove it shares an authority with direct Hooks, `IdentityKeyer` must produce an observer-isolated `AuthorityId`: displaying two `Partial` rows is strictly preferable to mis-merging colliding native IDs from different users, containers, remote hosts, or sandboxes.
 
-EventId、PresenceRef、SessionKey、AgentKey、TurnKey、StableDigest、SubjectNamespace、ObserverId 和 WorkspaceHint 的字段对 adapter 保持私有，只能通过 identity 模块的校验构造器获取。
+The fields of `EventId`, `PresenceRef`, `SessionKey`, `AgentKey`, `TurnKey`, `StableDigest`, `SubjectNamespace`, `ObserverId`, and `WorkspaceHint` remain private to adapters and can only be obtained through validating constructors in the `identity` module.
 
 ### 5.2 AgentObservation
 
@@ -510,29 +510,29 @@ impl AgentObservation {
 }
 ~~~
 
-AgentObservation 是 adapter 与 core 之间唯一的规范化事实。它不包含 raw payload、transport 字段、observer identity 或 source-specific enum；observer、instance、epoch、EventId 和 sequence 属于外层 ObservationEnvelope。字段必须有界，并能在 4 KiB event frame 中完整编码。没有稳定 SessionRef 的 observation 只能用于 Diagnostic 或独立 Presence evidence，不得创建 session。
+`AgentObservation` is the sole normalized fact crossing between adapters and core. It carries no raw payloads, transport fields, observer identities, or source-specific enums; observer, instance, epoch, `EventId`, and sequence belong to the outer `ObservationEnvelope`. All fields must be bounded and fit completely inside a 4 KiB event frame. Observations lacking a stable `SessionRef` may only serve as `Diagnostic` or standalone `Presence` evidence and must never create a session.
 
-EvidenceClaim 描述这条 observation 的实际证据等级。它必须受对应 InstanceContract 的上限约束：adapter/provider 可以从 Authoritative 降级为 Observational，不能反向越权。相同 adapter 的不同 instance、同一 instance 的不同 session，甚至同一 session 的不同 domain 都允许具有不同 authority。
+`EvidenceClaim` states the actual evidence tier of an observation. It is capped by the corresponding `InstanceContract`: an adapter or provider may downgrade from `Authoritative` to `Observational`, never escalate beyond the contract ceiling. Different instances of the same adapter, different sessions within an instance, and even different domains within a single session may carry distinct authority levels.
 
-valid_until 只允许用于 Presence::Seen、Activity、Presentation，或 contract 明确声明为 lease-backed 的 Lifecycle::Set(Open)。证据到期后 reducer 将 Freshness 标为 Stale、移除该 observer 的过期候选并重新仲裁，不得据此生成 SessionEnd、AgentEnd 或成功/失败结论。
+`valid_until` is permitted only for `Presence::Seen`, `Activity`, `Presentation`, or a `Lifecycle::Set(Open)` explicitly declared lease-backed in the contract. Once evidence expires, the reducer marks `Freshness` as `Stale`, removes the observer's expired candidate, and re-arbitrates — never synthesizing `SessionEnd`, `AgentEnd`, or success/failure outcomes.
 
-PresenceOp、SessionOp、LifecycleOp、ActivityOp、AgentOp 和 PresentationOp 中影响既有状态的清除、释放、结束操作必须是显式 variant。Optional 字段缺失永远不表示清除。
+In `PresenceOp`, `SessionOp`, `LifecycleOp`, `ActivityOp`, `AgentOp`, and `PresentationOp`, any operation that clears, releases, or terminates prior state must be an explicit enum variant. Absence of an optional field never means clear.
 
-AgentObservation::validate_shape 在 dispatch 和 receive 边界上必须通过以下结构检查：
+`AgentObservation::validate_shape` enforces the following structural invariants at both dispatch and receive boundaries:
 
-- AgentKey.session 和 TurnKey.session 与 observation.session 一致；
-- session.workspace 与 observation.workspace 同时存在时必须一致；
-- 缺少 SessionRef 时，kind 只能是 Diagnostic 或 Presence；Presence 必须带 observer-scoped PresenceRef；
-- PresenceRef 不得被转换成 SessionKey，也不得参与 known_count/live_count；
-- valid_until 必须晚于 observed_at，且只用于允许过期的 evidence；
-- EvidenceClaim 不超过当前 InstanceContract 对该 domain/subject 的 support 与 authority；
-- 所有字符串、列表和编码尺寸在硬上限内。
+- `AgentKey.session` and `TurnKey.session` must match `observation.session`;
+- when both `session.workspace` and `observation.workspace` are present, they must match;
+- when `SessionRef` is absent, `kind` may only be `Diagnostic` or `Presence`, and `Presence` must carry an observer-scoped `PresenceRef`;
+- `PresenceRef` must never be converted into a `SessionKey` or counted toward `known_count`/`live_count`;
+- `valid_until` must be strictly later than `observed_at` and used only on expirable evidence kinds;
+- `EvidenceClaim` must not exceed the active `InstanceContract`'s `support` or `authority` ceiling for that domain and subject;
+- all strings, collections, and encoded sizes must stay within hard limits.
 
-结构检查之后，AdapterRegistry 还必须按 ObserverId、ObserverInstanceId、instance epoch 与 InstanceContract 做语义检查。Unsupported/Unknown domain、越权 Clear/Delete、以及 observational evidence 试图声明 authoritative replacement 都返回 UnsupportedCapability，不进入 metadata、IPC 或 reducer。
+After structural validation, `AdapterRegistry` runs semantic validation against `ObserverId`, `ObserverInstanceId`, instance epoch, and `InstanceContract`. Any `Unsupported`/`Unknown` domain, unauthorized `Clear`/`Delete`, or observational evidence attempting an authoritative override fails with `UnsupportedCapability` and never reaches metadata, IPC, or the reducer.
 
-### 5.3 Turn identity
+### 5.3 Turn Identity
 
-Turn 不能依赖“当前 turn”：
+Turns must not rely on an implicit "current turn":
 
 ~~~rust
 struct TurnKey {
@@ -542,9 +542,9 @@ struct TurnKey {
 }
 ~~~
 
-有稳定 turn ID 的事件更新对应 TurnKey。没有稳定 turn ID 的 Stop/failure 只能产生 UnattributedTurnEvidence，影响 session activity/completeness，但不能关闭任意 turn。
+Events carrying a stable turn ID update the corresponding `TurnKey`. A `Stop` or failure without a stable turn ID may only record `UnattributedTurnEvidence` (affecting session activity/completeness) and must never close an arbitrary turn.
 
-### 5.4 SnapshotEnvelope 与 EventEnvelope
+### 5.4 SnapshotEnvelope and EventEnvelope
 
 ~~~rust
 struct StreamRef {
@@ -602,31 +602,31 @@ enum ObservedEntityKey {
 }
 ~~~
 
-ObserverInstanceId 是统一的逻辑观测实例标识，不等于进程或网络连接。Read-only provider 用它区分 endpoint/server instance；Hook emitter 用 install/authority 的安全 digest 构造逻辑 instance，因此不要求常驻 provider process。
+`ObserverInstanceId` is a unified logical observation-instance identifier, distinct from OS processes or network connections. Read-only providers use it to distinguish endpoint/server instances; Hook emitters derive a logical instance from an install/authority digest, requiring no resident provider process.
 
-EventId 必须在同一 observer delivery 重试时保持稳定，且不从 observed_at 或本地随机数单独生成。Sequence 只在同一 `(ObserverId, ObserverInstanceId, StreamEpoch)` 内单调；provider/emitter restart 必须切换 epoch 或发送 Reset，不能让新序号与旧 epoch 混用。Adapter 如果不能保证 sequence，应始终返回 None，而不是用 wall clock 伪造顺序。
+`EventId` must remain stable across retries of the same observer delivery and must not be generated solely from `observed_at` or local randomness. `sequence` is monotonic only within a single `(ObserverId, ObserverInstanceId, StreamEpoch)`; a provider or emitter restart must advance the epoch or send `Reset`, never mixing new sequence numbers into an old epoch. If an adapter cannot guarantee sequence ordering, it must always return `None` rather than fabricating order from wall-clock time.
 
-同一个 native event 可以规范化为最多八条 AgentObservation facts，并在一个 EventEnvelope 中共享 EventId/sequence 原子应用。例如 permission event 可以分别产生 Permission 与 Activity=WaitingPermission，而不是让一个 EvidenceDomain 隐式修改另一个 domain。整个 EventEnvelope 仍必须满足 4 KiB 上限。
+A single native event may normalize into at most 8 `AgentObservation` facts applied atomically within one `EventEnvelope` sharing one `EventId` and `sequence`. For example, a permission event may emit separate `Permission` and `Activity=WaitingPermission` facts rather than letting one `EvidenceDomain` mutate another implicitly. The entire `EventEnvelope` remains subject to the 4 KiB cap.
 
-Hook EventEnvelope 中的 facts 必须属于同一 SessionKey/WorkspaceHint，或全部是不落盘的 Diagnostic/Presence，便于在短 deadline 内合并为一个 metadata delta。Provider event 可以携带不同 entity facts，但仍受八项/4 KiB 上限。
+Facts inside a Hook `EventEnvelope` must all belong to the same `SessionKey`/`WorkspaceHint`, or else be entirely non-persisted `Diagnostic`/`Presence` facts, so they fold cleanly into a single metadata delta within the short deadline. Provider events may span multiple entities while still obeying the 8-item / 4 KiB limits.
 
-Delete 必须列出受影响 domains，并且只删除当前 observer/instance 在这些 domains 的候选 evidence。`Delete(Presence)`、pane close 或 process exit 不能升级为 `Lifecycle::Ended`；SessionEnd 仍需要独立、具有相应 authority 的 Lifecycle fact。
+`Delete` must enumerate the affected domains and removes only the sending observer/instance's candidate evidence in those domains. `Delete(Presence)`, pane close, or process exit must never escalate to `Lifecycle::Ended`; `SessionEnd` still requires an independent `Lifecycle` fact with appropriate authority.
 
-SnapshotScope 明确 snapshot 覆盖的 workspace membership、subject namespaces、entity kinds 和 evidence domains。同一 snapshot 的 chunks 必须具有相同 snapshot_id、stream、captured_at、scope、completeness 和 watermark，按 chunk_index 从 0 连续到 final_chunk；缺块、乱序、重复或超出 aggregate cap 都视为 Gap。只有完整收到 final_chunk 的 Complete snapshot 才能为其 scope 内缺失的实体生成该 observer 的 tombstone；Partial/Truncated snapshot 只能 upsert，不能删除。Tombstone 只移除该 observer 的候选证据，其他 observer 的有效证据仍参与仲裁。
+`SnapshotScope` defines the workspace membership, subject namespaces, entity kinds, and evidence domains covered by a snapshot. All chunks of one snapshot must share `snapshot_id`, `stream`, `captured_at`, `scope`, `completeness`, and `watermark`, with `chunk_index` contiguous from 0 through `final_chunk`; missing, out-of-order, or duplicate chunks, or exceeding the aggregate cap, are treated as a `Gap`. Only a `Complete` snapshot that arrives intact through `final_chunk` may generate observer-scoped tombstones for missing entities within its scope; `Partial` and `Truncated` snapshots may only upsert and never delete. Tombstones remove only that observer's candidate evidence; valid evidence from other observers continues to participate in arbitration.
 
-Gap、Reset、epoch 变化或无法衔接 watermark 时，instance 进入 Reconciling 并请求新 snapshot。新 snapshot 完成前可以继续展示最后有效值，但 Freshness/coverage 必须标 Partial，不得声称 current inventory complete。
+On `Gap`, `Reset`, epoch change, or inability to align with a watermark, the instance enters `Reconciling` and requests a fresh snapshot. Last known valid values may continue to render while reconciling, but `Freshness`/coverage must report `Partial` and must never claim a complete current inventory.
 
 ## 6. Session Metadata Index
 
-### 6.1 统一 state root
+### 6.1 Unified State Root
 
-解析优先级：
+Resolution priority:
 
-1. LATTE_LENS_STATE_DIR，必须是绝对安全路径。
-2. LATTE_HOME/lens/state，LATTE_HOME 必须是绝对路径。
-3. user-home/.latte/lens/state。
+1. `LATTE_LENS_STATE_DIR` — must be an absolute, safe path.
+2. `LATTE_HOME/lens/state` — `LATTE_HOME` must be an absolute path.
+3. `<user-home>/.latte/lens/state`.
 
-默认结构：
+Default layout:
 
 ~~~text
 ~/.latte/lens/state/
@@ -640,9 +640,9 @@ Gap、Reset、epoch 变化或无法衔接 watermark 时，instance 进入 Reconc
           <session-key>.lock
 ~~~
 
-Unix 目录 0700、文件 0600；Windows current-user-only ACL。拒绝 symlink/reparse、FIFO/socket/device 和 network share。Hook 不写被观察 workspace。
+Permissions: `0700` for directories and `0600` for files on Unix; current-user-only ACLs on Windows. Reject symlinks/reparse points, FIFOs/sockets/devices, and network shares. Hooks never write into the observed workspace.
 
-### 6.2 Workspace metadata
+### 6.2 Workspace Metadata
 
 ~~~rust
 struct WorkspaceMetadata {
@@ -653,7 +653,7 @@ struct WorkspaceMetadata {
 }
 ~~~
 
-`workspace_key` 是 Lens/Hook 启动时所选 canonical 目录的 install-keyed digest；不保存 raw cwd 或绝对路径，不上溯 Git root，也不建立父子目录 membership。
+`workspace_key` is the install-keyed digest of the exact canonical directory selected when Lens or the Hook starts; it stores no raw `cwd` or absolute path, never walks upward to a Git root, and establishes no parent/child directory membership.
 
 ### 6.3 SessionMetadata
 
@@ -693,25 +693,25 @@ struct AgentSummary {
 }
 ~~~
 
-单个 session metadata 编码后的硬上限为 4 KiB。32 是逻辑 agent 上限；如果紧凑编码在更早时达到 4 KiB，必须提前截断。超过任一上限时保留能够完整编码的稳定排序前缀，并设置 agents_truncated=true；UI 显示“至少 N / Partial”。
+A single encoded session metadata record has a hard cap of 4 KiB. 32 is the logical agent cap; if compact encoding hits 4 KiB earlier, truncation must happen earlier. When either cap is exceeded, retain the longest deterministically sorted prefix that encodes completely within the budget and set `agents_truncated = true`; the UI displays "at least N / Partial."
 
-### 6.4 Metadata 不包含什么
+### 6.4 What Metadata Excludes
 
-永久禁止进入 workspace.meta、session.meta、lock/journal、fixture 和日志：
+Permanently forbidden from `workspace.meta`, `session.meta`, locks/journals, fixtures, and logs:
 
-- prompt/response/message body；
-- tool input/output；
-- command/shell body；
-- transcript path/body；
-- source/diff/file content；
-- raw cwd、完整环境变量；
-- auth header、token、URL query/fragment；
-- native session/agent ID；
-- changes/artifacts 列表。
+- prompt, response, or message bodies;
+- tool inputs or outputs;
+- command or shell bodies;
+- transcript paths or bodies;
+- source code, diffs, or file contents;
+- raw `cwd` or full environment variables;
+- authorization headers, tokens, or URL query/fragment strings;
+- raw native session/agent IDs;
+- lists of changes or artifacts.
 
-### 6.5 Upsert 与写入限频
+### 6.5 Upsert and Write Throttling
 
-持久化入口只接收由 project_metadata 产生的 delta：
+The persistence boundary accepts only deltas produced by `project_metadata`:
 
 ~~~rust
 struct SessionMetadataDelta {
@@ -734,75 +734,73 @@ enum MetadataWriteClass {
 }
 ~~~
 
-事件分为两类。
+Events fall into two classes.
 
-结构事件立即尝试 upsert：
+Structural events attempt an immediate upsert:
 
-- 首次观察 session；
-- SessionStart/SessionEnd；
-- failure terminal；
-- SubagentStart/SubagentStop；
-- workspace/session identity correction；
-- agent parent/type 变化。
+- first observation of a session;
+- `SessionStart`/`SessionEnd`;
+- failure terminals;
+- `SubagentStart`/`SubagentStop`;
+- workspace/session identity corrections;
+- agent parent or type changes.
 
-高频活动事件限频：
+High-frequency activity events are rate-limited:
 
-- UserPromptSubmit；
-- PreToolUse/PostToolUse；
-- permission；
-- Stop；
-- 普通 activity。
+- `UserPromptSubmit`;
+- `PreToolUse`/`PostToolUse`;
+- permission events;
+- `Stop`;
+- routine activity updates.
 
-Profiling 前默认：
+Pre-profiling defaults:
 
 ~~~text
 metadata_write_interval = 2s / session
 per-session lock deadline = 2ms
 ~~~
 
-SessionMetadataStore 的 filesystem 实现先读取 metadata 文件的 mtime；文件存在、两秒内更新且 write_class=Activity 时，直接跳过磁盘写。Lens 在线时由 AgentState 在内存中合并，并按同一限频规则提交 PersistMetadata request。
+The filesystem implementation of `SessionMetadataStore` inspects the metadata file's `mtime` first; if the file exists, was updated within 2 seconds, and `write_class == Activity`, it skips the disk write outright. When Lens is online, `AgentState` coalesces updates in memory and submits `PersistMetadata` requests under the same throttling rule.
 
-### 6.6 Monotonic merge
+### 6.6 Monotonic Merge
 
-持有 per-session short lock 后，最多读取 4 KiB 旧记录并执行：
+Under a short per-session lock, read at most 4 KiB of the prior record and apply:
 
-- first_observed_at 取最小可靠值；
-- last_observed_at 取最大可靠值；
-- Unknown 不能覆盖 Known；
-- StartConfirmed 不能被 DiscoveredMidSession 降级；
-- terminal evidence 不因较早 activity 消失；
-- terminal 之后的更晚可靠 event 产生 Revival evidence，保留原 terminal；
-- AgentSummary 按 AgentKey 归并；
-- ObserverId 只做稳定去重并受四项上限约束；metadata 不持久化完整 DecisionTrace；
-- 同 authority 同 generation 冲突产生 Partial diagnostic，不能按 observer 名称硬编码优先级；
-- older generation 不能覆盖 newer generation。
+- `first_observed_at` takes the minimum reliable timestamp;
+- `last_observed_at` takes the maximum reliable timestamp;
+- `Unknown` never overwrites `Known`;
+- `StartConfirmed` is never downgraded to `DiscoveredMidSession`;
+- terminal evidence is never erased by earlier activity;
+- reliable events arriving later than terminal evidence record `Revival` evidence while preserving the original terminal record;
+- `AgentSummary` entries merge by `AgentKey`;
+- `ObserverId` entries are deterministically deduplicated under the 4-entry cap; metadata never persists full `DecisionTrace`;
+- equal-authority, equal-generation conflicts emit a `Partial` diagnostic and never hardcode precedence by observer name;
+- an older generation never overwrites a newer generation.
 
-写入使用同目录、no-follow 的独占 temp 文件，经过 checksum 编码和逐字节回读验证后 atomic replace。Metadata 是提示性索引，首期方案默认不对每次更新执行 fsync；损坏记录会被隔离或忽略，并标记为 Partial，不能阻塞 Agent。
+Writes use an exclusive, no-follow temporary file in the same directory, checksummed and verified byte-for-byte before atomic replacement. Metadata is an advisory index; by default the initial design skips per-update `fsync`. Corrupted records are quarantined or ignored and marked `Partial`, never blocking the Agent.
 
-锁竞争、解析失败或写入失败时 Hook exit 0。Metadata update 可以丢，不能为了完整性等待或重试无界时间。
+On lock contention, parse failure, or write failure, the Hook exits 0. Metadata updates may be dropped — they must never wait or retry unboundedly for completeness.
 
-### 6.7 容量与清理
+### 6.7 Capacity and Pruning
 
-Profiling 前默认：
+Pre-profiling defaults:
 
-| 项目 | 上限 |
+| Item | Cap |
 |---|---:|
 | Session metadata | 4 KiB |
-| Agents/session | 32 |
-| Sessions/workspace | 256 |
-| Sessions/install | 4096 |
-| Ended retention | 24 小时 |
-| Non-terminal retention | 7 天 |
+| Agents / session | 32 |
+| Sessions / workspace | 256 |
+| Sessions / install | 4096 |
+| Ended retention | 24 hours |
+| Non-terminal retention | 7 days |
 
-Lens 启动后在 background runtime 中有界清理。Hook 不做目录 GC。
+Lens runs bounded pruning in its background runtime after startup. Hooks never perform directory garbage collection.
 
-WorkspaceMetadata 只持久化精确 canonical workspace fingerprint，不保存 raw cwd 或祖先目录。写入侧在 install 范围内同时执行 256 workspace、4096 session 和每 workspace 256 session 的容量闸门；清理删除最后一个 session 后同步回收 workspace metadata 与容量。
-
-已有 session 在容量满时仍可刷新；新 session 创建不得扫描超过 cap + 1 个 entry。无法安全创建时跳过 metadata，并在 Lens 在线时发送 MetadataCapacityExceeded diagnostic。
+`WorkspaceMetadata` persists only the exact canonical workspace fingerprint, never raw `cwd` or ancestor directories. The write path enforces install-wide gates of 256 workspaces, 4096 sessions, and 256 sessions per workspace; when pruning deletes the last session in a workspace, it reclaims the workspace metadata and capacity slot together. Existing sessions can still refresh when at capacity; creating a new session must never scan more than `cap + 1` entries. When a new session cannot be safely created, metadata is skipped and an online Lens emits a `MetadataCapacityExceeded` diagnostic.
 
 ## 7. Live IPC
 
-### 7.1 ObservationFrame 与 ACK
+### 7.1 ObservationFrame and ACK
 
 ~~~rust
 struct ObservationFrame {
@@ -823,186 +821,186 @@ enum LiveAck {
 }
 ~~~
 
-ObservationFrame 是 Hook emitter 的单事件 framing，硬上限为 4 KiB，只允许 StreamOp::Upsert/Reset；Hook 不通过 IPC 发送 snapshot。未知 major version 返回 VersionMismatch；未知但可安全忽略的 minor 字段不进入 AgentObservation。ACK 只证明 Lens bounded queue 已接受 event，不证明持久化。
+`ObservationFrame` is the single-event framing for Hook emitters, capped strictly at 4 KiB and restricted to `StreamOp::Upsert` and `StreamOp::Reset`; Hooks never send snapshots over IPC. An unknown `protocol_major` returns `VersionMismatch`; unknown but safely ignorable minor fields never enter `AgentObservation`. An ACK proves only that Lens's bounded ingress queue accepted the event — not that it was persisted.
 
-Publisher 未收到 ACK 时，Lens 可能已经接收 observation 但响应丢失；降级写入的 metadata 与 live observation 必须通过稳定 SessionKey/EventId 幂等合并。
+When a publisher fails to receive an ACK, Lens may still have accepted the observation while the reply was lost; the fallback metadata write and the live observation must therefore merge idempotently via stable `SessionKey`/`EventId`.
 
-### 7.2 Receiver registry 与多 Lens fan-out
+### 7.2 Receiver Registry and Multi-Lens Fan-Out
 
-每个 Lens 进程创建一个独立 live receiver，不设置 install 级唯一 owner：
+Each Lens process creates its own independent live receiver with no install-wide singleton owner:
 
-- Linux/macOS：仅当前用户可访问的 nonblocking Unix socket。
-- Windows：current-user-only named pipe。
+- Linux/macOS: nonblocking current-user-only Unix domain socket.
+- Windows: current-user-only named pipe.
 
-Endpoint 位于 ephemeral runtime root，不进入 durable state：
+Endpoints live under an ephemeral runtime root and never enter durable state:
 
-| 平台 | Runtime endpoint |
+| Platform | Runtime endpoint |
 |---|---|
-| Linux | XDG_RUNTIME_DIR/latte-lens；不可用时使用仅当前用户可访问的 TMPDIR |
-| macOS | 仅当前用户可访问的 TMPDIR/latte-lens-uid |
-| Windows | current-user named pipe |
+| Linux | `$XDG_RUNTIME_DIR/latte-lens`; falls back to a current-user-only `$TMPDIR` when unavailable |
+| macOS | Current-user-only `$TMPDIR/latte-lens-<uid>` |
+| Windows | Current-user named pipe |
 
-Ephemeral registry 按 install 分区。每个 receiver manifest 只包含 receiver ID、endpoint、receiver generation、协议版本和 selected-workspace keyed hints，不包含 event payload 或 raw path。Manifest 使用当前用户私有权限、三秒心跳和十五秒 TTL；正常退出主动删除，crash 后由 TTL 淘汰。
+The ephemeral registry is partitioned by install. Each receiver manifest contains only the receiver ID, endpoint, receiver generation, protocol version, and selected-workspace keyed hints — never event payloads or raw paths. Manifests use current-user-private permissions, a 3-second heartbeat, and a 15-second TTL; normal shutdown removes them proactively, and crashes expire via TTL.
 
-Hook 最多枚举 16 个新鲜 manifest，按共同总 deadline 向所有 workspace 匹配的 endpoint 投递相同 EventId。所有健康且队列可接收的 Lens 都得到 live event；部分 receiver 失败时结果为 Partial，Hook 同时写 metadata fallback。每个 Lens 每两秒有界刷新 metadata，因 Busy、crash race 或 completion backpressure 错过 live detail 的实例仍能收敛到 MetadataOnly 摘要，但不能伪装成完整 live timeline。
+A Hook enumerates at most 16 fresh manifests and fans out the same `EventId` to every workspace-matching endpoint under a shared total deadline. Every healthy Lens whose queue has room receives the live event; if any receiver fails, delivery is `Partial` and the Hook also writes a metadata fallback. Each Lens performs a bounded metadata refresh every 2 seconds, so any instance that missed live detail due to `Busy`, crash races, or completion backpressure still converges to `MetadataOnly` summaries without pretending to hold a full live timeline.
 
-### 7.3 Publish deadline
+### 7.3 Publish Deadlines
 
-Profiling 前起点：
+Pre-profiling baseline:
 
 ~~~text
 connect deadline = 2ms
 send + ACK total deadline = 5ms
-message 硬上限 = 4 KiB
+hard message cap = 4 KiB
 Lens ingress queue = 256
 ~~~
 
-任一 live deadline 超时都降级为更新 metadata，并 exit 0。Live connect/send/ACK 共用五毫秒 deadline；metadata fallback 在 live 返回后获得独立的两毫秒 lock budget，不能复用已经过期的 live deadline。不得等待 Lens 启动、重试连接、拉起进程或打印 warning。
+Exceeding any live deadline falls back to updating metadata and exits 0. Live connect/send/ACK share the 5 ms deadline; metadata fallback gets its own independent 2 ms lock budget after live publication returns and must never inherit an already-expired live deadline. Hooks must never wait for Lens to start, retry connections, spawn processes, or print warnings.
 
-### 7.4 Workspace 解析与 membership
+### 7.4 Workspace Resolution and Membership
 
-Lens 和 Hook CLI 必须调用同一个 workspace resolver：将各自的启动目录 canonicalize 后直接生成 install-keyed WorkspaceHint。它不接受显式父 root，不上溯最近 Git worktree，也不生成祖先 hints。
+Lens and the Hook CLI must call the same workspace resolver: canonicalize their respective startup directory and directly produce an install-keyed `WorkspaceHint`. It accepts no explicit parent root, never walks upward to a Git worktree root, and never generates ancestor hints.
 
-Receiver manifest 只保存 Lens 所选精确目录的 keyed hint；Hook frame 只携带事件自身的单个 workspace hint。两者完全相等且 event contract 校验通过时才 ACK。Lens 在仓库根目录启动而 Codex 在子目录启动时，两者属于不同 workspace；子目录 Hook 只写自己的 metadata fallback，不会出现在父目录 Lens 中。
+Receiver manifests store only the keyed hint for the exact directory selected by Lens; Hook frames carry only the single workspace hint of the event itself. A receiver ACKs only when both match exactly and event contract validation passes. If Lens starts at a repository root while Codex runs in a subdirectory, they are distinct workspaces: the subdirectory Hook writes only its own metadata fallback and never appears in the parent-directory Lens instance.
 
-同一 workspace 下多个 Code Agent 不按 cwd 合并。SessionKey 仍由 SubjectNamespace、authority 和稳定 native session identity 决定；同一产品的多个 session、不同产品以及各自 subagent topology 都保持独立。缺少稳定 SessionRef 的 Hook 不得因为“该 workspace 只有一个候选”而猜测归属。
+Multiple Code Agents in the same workspace are never merged by `cwd`. `SessionKey` remains determined by `SubjectNamespace`, authority, and stable native session identity; multiple sessions of the same product, distinct products, and their respective subagent topologies all stay independent. A Hook lacking a stable `SessionRef` must never guess attribution merely because "only one candidate exists in that workspace."
 
 ### 7.5 Backpressure
 
-AgentRuntime 使用 bounded queue。Queue 满时：
+`AgentRuntime` uses a bounded queue. When full:
 
-- Lens 返回 Busy；
-- Lens 在能够安全解析 SessionKey 时增加该 session 的 dropped_live_events，否则增加 instance/global dropped counter；
-- Hook 降级为更新 metadata；
-- tool/change/artifact live detail 可能丢失；
-- session row completeness 变 LivePartial；
-- Code Agent 不被阻塞。
+- Lens returns `Busy`;
+- Lens increments `dropped_live_events` for that session if `SessionKey` can be safely parsed, otherwise increments an instance/global dropped counter;
+- the Hook falls back to updating metadata;
+- live tool/change/artifact details may be lost;
+- the session row's completeness becomes `LivePartial`;
+- the Code Agent is never blocked.
 
-首期方案不为 dropped event 建 durable Gap。Hook ingress drop 没有 snapshot recovery 时使对应 coverage 保持 LivePartial；Dropped counter 只在当前 Lens 进程内可见，重启后 metadata 仍然只能表示 MetadataOnly。Provider event drop 则必须在内存中产生 Gap 并触发 snapshot reconcile，不能继续声称 Current/Complete。
+The initial design does not persist durable `Gap` records for dropped events. A Hook ingress drop without snapshot recovery leaves coverage at `LivePartial`; dropped counters exist only within the current Lens process, and after restart metadata still represents only `MetadataOnly`. By contrast, a provider event drop must emit an in-memory `Gap` and trigger a snapshot reconcile rather than continuing to claim `Current`/`Complete`.
 
-### 7.6 Provider transport 与 reconcile
+### 7.6 Provider Transport and Reconciliation
 
-ObservationProvider 运行在 Lens background runtime 中，不受 Hook 的 5 ms deadline，但必须满足独立的 connect/read/reconcile budget、取消和 byte/item caps。默认单 observation 仍为 4 KiB；每个 SnapshotEnvelope 最多 64 项/64 KiB，完整 snapshot 聚合最多 256 项/256 KiB。超过 aggregate cap 时 final chunk 的 completeness 标为 Truncated，不能静默截断后声明 Complete。
+`ObservationProvider` runs inside Lens's background runtime, outside the Hook 5 ms deadline, while obeying its own connect/read/reconcile budgets, cancellation, and byte/item caps. Individual observations remain capped at 4 KiB; each `SnapshotEnvelope` carries at most 64 items / 64 KiB, and an entire snapshot aggregates at most 256 items / 256 KiB. Exceeding the aggregate cap must mark the final chunk's `completeness` as `Truncated` — never silently truncating while claiming `Complete`.
 
-每个 provider instance 必须选择一种无缝握手：
+Every provider instance must choose one seamless handshake:
 
-1. subscribe 后记录 cursor，buffer event，再读取与 cursor 对齐的 snapshot；或
-2. 获取带 watermark 的 snapshot，再从 watermark 订阅；或
-3. provider 原生提供等价的 atomic snapshot+stream handshake。
+1. subscribe first, record a cursor, buffer incoming events, then read a snapshot aligned to that cursor; or
+2. fetch a snapshot with a watermark, then subscribe starting from that watermark; or
+3. use an equivalent atomic snapshot+stream handshake natively provided by the backend.
 
-如果 provider 只能分别执行 list 与 subscribe，Adapter 必须在序列边界前后复核 snapshot；无法证明无缝时，InstanceContract 将 snapshot/event consistency 标为 Partial，并周期性有界 reconcile。
+If a backend can only execute `list` and `subscribe` separately, the adapter must re-verify snapshots across sequence boundaries; when seamless alignment cannot be proved, `InstanceContract` must declare snapshot/event consistency as `Partial` and perform bounded periodic reconciles.
 
-Provider reconnect、epoch 变化、sequence gap、queue drop、Reset 或 decode/version failure 都进入 Reconciling。旧 snapshot 只作为 stale view 保留；新 Complete snapshot 才能在声明 scope 内应用 tombstone。Provider 不得调用 agent.send、focus、start、resume 或任何写/控制 API。
+Provider reconnects, epoch changes, sequence gaps, queue drops, `Reset`, or decode/version failures all enter `Reconciling`. Previous snapshot state remains visible only as a stale view; only a fresh `Complete` snapshot may apply tombstones within its declared scope. Providers must never call `agent.send`, `focus`, `start`, `resume`, or any write/control API.
 
-## 8. Reducer 与 Agents UI
+## 8. Reducer and Agents UI
 
-### 8.1 Any-event session upsert
+### 8.1 Any-Event Session Upsert
 
-Reducer 对每条包含 SessionRef 的 Upsert（来自 Hook event 或 provider snapshot/event）先执行 ensure_session：
+For every `Upsert` carrying a `SessionRef` (whether from a Hook event or a provider snapshot/event), the reducer first runs `ensure_session`:
 
 ~~~text
-session 已存在
-→ monotonic merge session/agent evidence
+session already exists
+→ monotonic merge of session/agent evidence
 
-session 不存在 + SessionStart
+session does not exist + SessionStart
 → StartConfirmed + LiveObserved
 
-session 不存在 + 其他 event
+session does not exist + any other event
 → DiscoveredMidSession + LiveObserved
 ~~~
 
-然后才应用具体 SessionOp/LifecycleOp/ActivityOp/TurnOp/ToolOp/AgentOp。Presence evidence 没有稳定 SessionRef 时进入独立、低置信度的 unattributed presence view，不增加 known_count/live_count。
+Only after `ensure_session` does it apply the specific `SessionOp`/`LifecycleOp`/`ActivityOp`/`TurnOp`/`ToolOp`/`AgentOp`. Presence evidence without a stable `SessionRef` routes into a separate, low-confidence unattributed presence view and does not increment `known_count` or `live_count`.
 
-### 8.2 Metadata bootstrap
+### 8.2 Metadata Bootstrap
 
-Lens 从 metadata 创建的 row：
+Rows created by Lens from metadata initialize as:
 
 ~~~text
 observation_mode = MetadataOnly
-lifecycle = Ended（仅有 terminal evidence时）或 Unknown
+lifecycle = Ended (only when terminal evidence is present) or Unknown
 activity = Unknown
 freshness = Unknown
 completeness = Partial
 changes/artifacts/turns = unavailable
 ~~~
 
-不能从 last_observed_at 推断 Working/Open。收到新的 live Hook/provider evidence 后：
+`Working` or `Open` must never be inferred from `last_observed_at`. Upon receiving new live Hook/provider evidence:
 
 ~~~text
 observation_mode = LiveObserved
-live_observing_since = 首个匹配 Hook endpoint/provider instance 开始观测的时间
-lifecycle/activity/freshness = 根据当前可靠 evidence 分别更新
+live_observing_since = earliest time a matching Hook endpoint or provider instance began observing
+lifecycle/activity/freshness = updated independently from current reliable evidence
 ~~~
 
-### 8.3 Activity、turn、session 分离
+### 8.3 Separation of Activity, Turn, and Session
 
-- UserPromptSubmit：Activity=Working；有稳定 TurnKey 时开始 turn。
-- Permission：Activity=WaitingPermission。
-- PreToolUse：Activity=Working；有稳定 key 时关联 turn/tool。
-- PostToolUse：结束对应 tool，不自动结束 session。
-- Stop：只结束同一 TurnKey；无 key 时记录 unattributed evidence。
-- SessionStart 或可靠 lease：Lifecycle=Open。
-- SessionEnd：Lifecycle=Ended；failure terminal：Lifecycle=Failed。
-- TTL：Freshness=Stale，过期 Activity 回退 Unknown；Lifecycle 不自动结束。
-- stale 后有更晚 evidence：Freshness=Current，并记录 Revived coverage。
+- `UserPromptSubmit`: `Activity = Working`; opens a turn when a stable `TurnKey` is present.
+- `Permission`: `Activity = WaitingPermission`.
+- `PreToolUse`: `Activity = Working`; associates with turn/tool when stable keys are present.
+- `PostToolUse`: completes the matching tool without automatically ending the session.
+- `Stop`: completes only the matching `TurnKey`; without a key, records unattributed evidence.
+- `SessionStart` or a reliable lease: `Lifecycle = Open`.
+- `SessionEnd`: `Lifecycle = Ended`; failure terminal: `Lifecycle = Failed`.
+- TTL expiry: `Freshness = Stale`, expired `Activity` falls back to `Unknown`; `Lifecycle` never terminates automatically.
+- Later evidence after stale: `Freshness = Current`, recording revived coverage.
 
-Codex 没有 SessionEnd，因此 Stop 后 session 仍可能存在。
+Codex has no `SessionEnd`, so a session may remain alive after `Stop`.
 
-### 8.4 Evidence authority 与乱序
+### 8.4 Evidence Authority and Out-of-Order Delivery
 
-Reducer 对 live envelope 使用固定的接受顺序：
+The reducer enforces a fixed acceptance order on live envelopes:
 
-1. generation 不匹配时拒绝，不触碰当前 workspace state；
-2. ObserverId/ObserverInstanceId/epoch 与当前 InstanceContract 不匹配时返回 WrongEpoch/UnknownInstance；
-3. EventId 已见时返回 Duplicate；
-4. sequence 违反当前 StreamRef 单调约束时返回 StaleSequence；
-5. Gap/Reset 或无法衔接 watermark 时标记 Reconciling，并阻止 destructive delete；
-6. valid_until 已经过期时返回 Expired；
-7. 在对应 evidence domain 内应用 support、authority、provenance 与 freshness 仲裁；
-8. Complete snapshot 在 SnapshotScope 内为缺失的 observer evidence 生成 tombstone；Partial/Truncated snapshot 不删除；
-9. 最后执行 metadata projection。
+1. Reject on generation mismatch without touching current workspace state;
+2. Return `WrongEpoch`/`UnknownInstance` if `ObserverId`/`ObserverInstanceId`/epoch does not match the active `InstanceContract`;
+3. Return `Duplicate` if `EventId` has already been seen;
+4. Return `StaleSequence` if `sequence` violates monotonicity for this `StreamRef`;
+5. On `Gap`, `Reset`, or watermark alignment failure, mark `Reconciling` and block destructive deletes;
+6. Return `Expired` if `valid_until` has already elapsed;
+7. Run arbitration within the target evidence domain using `support`, `authority`, `provenance`, and `freshness`;
+8. Apply observer-scoped tombstones for missing entities within `SnapshotScope` only on a `Complete` snapshot; `Partial`/`Truncated` snapshots never delete;
+9. Finally, run metadata projection.
 
-Authoritative 表示 observer 可以在该 domain、instance、subject 和声明 scope 内执行 Set/Clear/Delete；Observational 只增加“曾观察到”证据、coverage 和 timeline，不得覆盖 authoritative semantic state。例如 session-only Hook 可以创建 session row，但不能把 Activity 标成 Working；tool Hook 可以显示工具活动，但在 activity coverage 不完整时不能永久占有 Working。
+`Authoritative` means the observer may execute `Set`/`Clear`/`Delete` within that domain, instance, subject, and declared scope; `Observational` adds "observed" evidence, coverage, and timeline entries without overriding authoritative semantic state. For example, a session-only Hook may create a session row but cannot mark `Activity = Working`; a tool Hook can show tool activity without permanently pinning `Activity = Working` when activity coverage is incomplete.
 
-同一 domain 有多个候选时，先丢弃 expired/suppressed evidence，再按 authority 等级比较；同 authority 内使用明确 sequence/watermark，而不是 observer 名称决定新旧。两个同等级 authoritative observer 给出不可调和的当前值时，effective value 回退为 Unknown/Partial，并记录 conflict DecisionTrace，不能静默 last-write-wins。
+When multiple candidates exist in the same domain, discard expired/suppressed evidence first, then compare authority tiers; within the same authority tier, order by explicit `sequence`/`watermark` rather than observer name. When two equal-authority authoritative observers report irreconcilable current values, the effective value falls back to `Unknown`/`Partial` with a conflict `DecisionTrace` — never silent last-write-wins.
 
-sequence 只解决乱序，EventId 只解决重试重复。两者都不用于跨 session 排序，也不能从 wall clock、随机数或接收顺序推导。
+`sequence` resolves out-of-order delivery, while `EventId` resolves retry duplicates. Neither orders events across sessions, and neither may be derived from wall clocks, randomness, or arrival order.
 
-### 8.5 Agents 视图
+### 8.5 Agents View
 
-Agents 视图包含以下字段：
+The Agents view includes the following fields:
 
-| 字段 | 说明 |
+| Field | Description |
 |---|---|
-| Subject | SubjectDescriptor.display_name |
-| Observers | 当前提供 evidence 的 ObserverDescriptor 列表 |
-| Session | stable short key |
-| Discovery | Start confirmed / Mid-session |
-| Mode | Metadata only / Live |
-| Lifecycle | Open/Ended/Failed/Unknown |
-| Activity | Working/WaitingPermission/Idle/Unknown |
-| Freshness | Current/Stale/Unknown |
-| Agents | known/live count + truncated |
-| Last observed | metadata/live timestamp |
-| Coverage | observing since、snapshot completeness、reconcile、gap、dropped |
-| Evidence | identity/lifecycle/activity/tool/topology/change/artifact 的 support + authority + provenance |
-| Changes | live-only count |
-| Artifacts | live-only count |
+| Subject | `SubjectDescriptor.display_name` |
+| Observers | List of `ObserverDescriptor` entries currently providing evidence |
+| Session | Stable short key |
+| Discovery | `Start confirmed` / `Mid-session` |
+| Mode | `Metadata only` / `Live` |
+| Lifecycle | `Open` / `Ended` / `Failed` / `Unknown` |
+| Activity | `Working` / `WaitingPermission` / `Idle` / `Unknown` |
+| Freshness | `Current` / `Stale` / `Unknown` |
+| Agents | `known`/`live` count + `truncated` |
+| Last observed | Metadata/live timestamp |
+| Coverage | `observing since`, snapshot completeness, reconcile, gap, dropped |
+| Evidence | `support` + `authority` + `provenance` for identity/lifecycle/activity/tool/topology/change/artifact |
+| Changes | Live-only count |
+| Artifacts | Live-only count |
 
-没有稳定 SessionRef 的 Presence evidence 显示在独立的“Unattributed agent presence”区域，带 observer、subject hint、workspace、freshness 和 confidence；它不进入 session 列表计数，也不显示为 Running session。
+Presence evidence lacking a stable `SessionRef` appears in a dedicated "Unattributed agent presence" section with observer, subject hint, workspace, freshness, and confidence; it is excluded from session list counts and never labeled as a running session.
 
-进入 session detail 后显示：
+Session detail view displays:
 
-- 已知 agent/subagent topology；
-- Lens 本次启动后的 turn/tool timeline；
-- live changes；
-- live artifacts；
-- metadata 与 live coverage 边界；
-- 当前状态为什么成立、来自哪个 observer、是否过期或被其他 evidence 抑制。
+- known agent/subagent topology;
+- turn/tool timeline since this Lens instance started;
+- live changes;
+- live artifacts;
+- metadata vs live coverage boundary;
+- why the current state holds, which observer produced it, and whether evidence has expired or been suppressed by competing evidence.
 
-### 8.6 Explain 与 DecisionTrace
+### 8.6 Explain and DecisionTrace
 
-Lens 不保存 raw screen、Hook payload 或 provider response，但必须为每个 session/domain 保留最后一个有界解释：
+Lens does not retain raw screens, Hook payloads, or provider responses, but retains the latest bounded explanation per session/domain:
 
 ~~~rust
 struct DecisionTrace {
@@ -1018,15 +1016,15 @@ struct DecisionTrace {
 }
 ~~~
 
-DecisionDisposition 至少区分 Applied、Expired、Suppressed、StaleSequence、WrongEpoch、AwaitingSnapshot、UnsupportedCapability 和 EqualAuthorityConflict。CompetingEvidenceSummary 只包含 observer、domain、authority、freshness 与安全 reason enum，不包含 raw cwd、native ID、matched screen text、payload、diff 或 message body。
+`DecisionDisposition` distinguishes `Applied`, `Degraded`, `Expired`, `Suppressed`, `StaleSequence`, `WrongEpoch`, `AwaitingSnapshot`, `UnsupportedCapability`, and `EqualAuthorityConflict`. `CompetingEvidenceSummary` carries only observer, domain, authority, freshness, and a safe reason enum — never raw `cwd`, native IDs, matched screen text, payloads, diffs, or message bodies.
 
-Agents detail 的 Explain 区域用于回答“为什么是 Unknown/Partial/Working”，并显示 provider version、instance epoch、snapshot completeness、last reconcile、gap/drop 和 local override/manifest version 等已经安全化的诊断信息。该能力只解释 Lens 自己的仲裁，不复制外部运行时的原始检测文本。
+The `Explain` section in Agents detail answers "why is this `Unknown`/`Partial`/`Working`?" and displays sanitized diagnostics such as provider version, instance epoch, snapshot completeness, last reconcile, gaps/drops, and local override/manifest versions. It explains only Lens's own arbitration and never duplicates raw detection text from external runtimes.
 
-## 9. Live Changes 与 Artifacts
+## 9. Live Changes and Artifacts
 
-首期方案不把 changes/artifacts 写入 Session Metadata。
+The initial design never writes changes or artifacts to Session Metadata.
 
-### 9.1 Change attribution
+### 9.1 Change Attribution
 
 ~~~rust
 enum Confidence {
@@ -1042,32 +1040,32 @@ enum AttributionScope {
 }
 ~~~
 
-- Exact：vendor authoritative patch/file operation 明确给出 producer 和 path。
-- Observed：direct Hook 明确来自 producer，但没有 authoritative final diff。
-- Inferred：VCS/window、Bash、shell、未知 MCP 或 workspace Git diff。
+- `Exact`: vendor authoritative patch/file operations explicitly name both producer and path.
+- `Observed`: direct Hooks unambiguously identify the producer but lack an authoritative final diff.
+- `Inferred`: VCS/window heuristics, Bash, shell commands, unknown MCP tools, or workspace Git diffs.
 
-Workspace scope 不能冒充 session attribution。缺失稳定 TurnKey 时保持 Session 或 Workspace scope，不能绑定“当前 turn”。
+Workspace scope must never masquerade as session attribution. When a stable `TurnKey` is absent, remain at `Session` or `Workspace` scope rather than binding to "the current turn."
 
-### 9.2 Artifact
+### 9.2 Artifacts
 
-Live artifact 只保存到内存 view state：
+Live artifacts are stored strictly in in-memory view state:
 
-- stable/sanitized key；
-- kind/title/media type；
-- 安全 workspace-relative path 或 opaque digest；
-- producer SessionKey/AgentKey；
-- 可选 TurnKey；
-- observer/provenance/confidence。
+- stable/sanitized key;
+- kind, title, and media type;
+- safe workspace-relative path or opaque digest;
+- producer `SessionKey`/`AgentKey`;
+- optional `TurnKey`;
+- observer, provenance, and confidence.
 
-URL 必须移除 userinfo、query、fragment，限制 scheme，并对可能含 secret 的 path segment 做 redaction/hash。不得为了提取链接保存 assistant message 或 tool output。
+URLs must strip userinfo, query, and fragment components, restrict allowed schemes, and redact/hash path segments that could carry secrets. Assistant messages and tool outputs must never be retained solely to extract links.
 
-Lens 退出后，artifact/change 随内存状态一同消失。如需保留历史，使用后续的历史增强方案。
+When Lens exits, artifacts and changes disappear with in-memory state. Preserving them across restarts requires the follow-on history enhancement plan.
 
-## 10. 核心接口
+## 10. Core Interfaces
 
-### 10.1 依赖方向
+### 10.1 Dependency Direction
 
-核心层只在需要替换的边界使用 trait：adapter、read-only provider、identity、metadata store 和 Hook live transport。Reducer、metadata projection、instance registry 和 runtime orchestration 使用具体类型，不为暂无第二实现的内部组件预设 trait。
+The core layer introduces traits only at true substitution boundaries: adapters, read-only providers, identity keying, metadata storage, and Hook live transport. Reducer, metadata projection, instance registry, and runtime orchestration remain concrete types without speculative traits for single-implementation internals.
 
 ~~~text
 bounded Hook/provider input
@@ -1092,15 +1090,15 @@ LiveObservationReceiver / ObservationProvider / SessionMetadataStore
 → UI
 ~~~
 
-约束：
+Invariants:
 
-- adapter 只做 bounded decode、identity keying 和 normalize，不连接 provider、不写 metadata、不发 IPC、不修改 App state；
-- provider 只在 background runtime 中发现/probe/read/subscribe，不修改 Agent、外部 runtime 或 vendor 配置；
-- AdapterRegistry 与 InstanceRegistry 根据 observer/instance/epoch/contract 校验 evidence domain 与 authority，只有 ValidatedEnvelope 能进入 persistence/transport/reducer；
-- transport 只处理 framing、peer、deadline 和 backpressure，不理解 session 语义；
-- metadata store 只持久化 bounded SessionMetadata，不接收 raw payload；
-- AgentState 是无 I/O 的 deterministic reducer；
-- UI 只读取 AgentViewState。
+- Adapters perform only bounded decoding, identity keying, and normalization — they never connect to providers, write metadata, send IPC, or mutate `App` state.
+- Providers run discovery, probing, reading, and subscription strictly inside the background runtime, never modifying Agents, external runtimes, or vendor configuration.
+- `AdapterRegistry` and `InstanceRegistry` validate evidence domains and authority against observer, instance, epoch, and contract; only `ValidatedEnvelope` may enter persistence, transport, or the reducer.
+- Transport handles only framing, peer verification, deadlines, and backpressure, with zero knowledge of session semantics.
+- Metadata storage persists only bounded `SessionMetadata` and never receives raw payloads.
+- `AgentState` is a pure, I/O-free deterministic reducer.
+- The UI reads only `AgentViewState`.
 
 ### 10.2 CodeAgentAdapter
 
@@ -1165,9 +1163,9 @@ struct ValidatedEnvelope {
 }
 ~~~
 
-AdapterInput 由调用方限制在 64 KiB 内。AdapterError 和 IgnoreReason 必须是有界、可安全记录的枚举，不得附带 payload、cwd、native ID 或 source error body。Core 不接收 raw JSON 或 source-specific enum。
+Callers cap `AdapterInput` at 64 KiB. `AdapterError` and `IgnoreReason` must be bounded, safely loggable enums that never include raw payloads, `cwd`, native IDs, or source error bodies. Core never receives raw JSON or source-specific enums.
 
-AdapterRegistry 是具体容器，不是新的扩展 trait。重复 ObserverId 必须拒绝；resolve 失败时返回 UnknownObserver，不使用默认 adapter 猜测解码。validate_envelope 先执行 envelope/observation shape validation，再用当前 InstanceContract 校验 subject、scope、domain、support、authority、epoch 和 destructive operation。新增 Code Agent 或聚合入口只需实现 CodeAgentAdapter，并按需要提供 ObservationProvider；不得修改 AgentState、AgentRuntime 或 UI 的 observer-specific 分支。当前生产 registry 只注册 `openai/codex-hook`、`anthropic/claude-code-hook` 与 `opencode/plugin`，不包含默认 decoder 或测试 adapter。
+`AdapterRegistry` is a concrete container, not another extension trait. Duplicate `ObserverId` registrations must be rejected; failed `resolve` calls return `UnknownObserver` with no fallback to a default decoder. `validate_envelope` performs structural validation of the envelope and observations first, then validates subject, scope, domain, support, authority, epoch, and destructive operations against the active `InstanceContract`. Adding a new Code Agent or aggregated entry point requires only implementing `CodeAgentAdapter` (and optionally `ObservationProvider`), without adding observer-specific branches to `AgentState`, `AgentRuntime`, or the UI. The production registry registers five explicitly approved real observers — `openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook`, and `herdr/cli-snapshot` (read-only snapshot provider gated by `HERDR_ENV` and `HERDR_SOCKET_PATH`) — and includes no default decoder or test adapter.
 
 ### 10.3 ObservationProvider
 
@@ -1206,11 +1204,11 @@ trait ObservationProvider: Send {
 }
 ~~~
 
-ObservationProvider 是采集 SPI，CodeAgentAdapter 是规范化 SPI。Provider 返回的 RawSnapshot/RawEvent 仍需经对应 adapter bounded decode 后才能形成 ObservationEnvelope。ProviderInstance 只保存 observer、opaque instance digest、版本、endpoint kind 和安全 health summary；不得把 socket path、raw cwd、token 或 native ID 暴露给 App/UI。
+`ObservationProvider` is the acquisition SPI; `CodeAgentAdapter` is the normalization SPI. Every `RawSnapshot` and `RawEvent` returned by a provider still passes through its corresponding adapter's bounded decoder before becoming an `ObservationEnvelope`. `ProviderInstance` carries only observer ID, opaque instance digest, version, endpoint kind, and a safe health summary — never exposing socket paths, raw `cwd`, tokens, or native IDs to `App` or the UI.
 
-Provider 必须声明 read-only method allowlist。聚合型终端 provider 首期只允许经过设计确认的 list/get/subscribe 等读取方法；OpenCode/Codex provider 也只允许经过设计确认的 list/read/status/event 方法。任何 start/send/focus/resume/config mutation 均不属于 ObservationProvider。
+Providers must declare a read-only method allowlist. Aggregated terminal providers permit only design-approved read methods (`list`/`get`/`subscribe`, etc.); OpenCode/Codex providers likewise permit only design-approved `list`/`read`/`status`/`event` methods. Any `start`/`send`/`focus`/`resume`/config-mutation operation is forbidden on `ObservationProvider`.
 
-Runtime 对 discover/probe/snapshot/reconcile 使用 100ms 总预算和单操作 10ms deadline，active instance 按 round-robin 每轮只 poll 一个，并每 30 秒重新 probe contract。Provider 必须协作遵守 deadline；shutdown 时 runtime 调用 begin_draining。Contract revision 更新会先发出 ContractUpdated completion，再进入 snapshot reconcile；AgentState 按 observer+instance source 重新校验 lifecycle/activity/agent/turn/artifact/change/presence evidence，撤销新 contract 无法证明的部分，同时保留其他 source 的证据。
+The runtime enforces a 100 ms total budget and 10 ms per-operation deadline across `discover`/`probe`/`snapshot`/`reconcile`, polling one active instance per round-robin cycle and re-probing contracts every 30 seconds. Providers must honor deadlines cooperatively, and the runtime calls `begin_draining` on shutdown. A contract revision update first emits a `ContractUpdated` completion and then triggers a snapshot reconcile; `AgentState` re-validates lifecycle, activity, agent, turn, artifact, change, and presence evidence for that `observer + instance` source, revoking claims no longer backed by the new contract while preserving evidence from other sources.
 
 ### 10.4 IdentityKeyer
 
@@ -1260,7 +1258,7 @@ trait IdentityKeyer: Send + Sync {
 }
 ~~~
 
-SensitiveId 和 SensitiveWorkspaceLocator 不实现 Debug、Display 或 Serialize。IdentityKeyer 是 raw identity 进入 core 后的唯一处理边界；成功返回后，adapter 必须丢弃 raw 值。event_id 的 composite input 只能由稳定 native delivery ID、event name 和 provider cursor 等有界字段组成，不得包含 prompt、response、wall-clock-only timestamp 或 tool body。
+`SensitiveId` and `SensitiveWorkspaceLocator` do not implement `Debug`, `Display`, or `Serialize`. `IdentityKeyer` is the sole boundary where raw identities touch core; immediately upon successful return, the adapter must drop the raw values. Composite inputs to `event_id` may combine only bounded stable fields such as native delivery ID, event name, and provider cursor — never prompts, responses, wall-clock-only timestamps, or tool bodies.
 
 ### 10.5 SessionMetadataStore
 
@@ -1299,9 +1297,9 @@ trait SessionMetadataStore: Send + Sync {
 }
 ~~~
 
-load_workspace 必须在 MetadataLoadLimits 内返回稳定排序的 snapshot 与 truncated 标记。merge 不重试，返回 Updated、SkippedFresh、Contended、CapacityReached 或 Failed。prune 只能由 Lens background runtime 调用。MetadataError 只携带分类和安全摘要，不包含 raw path 或文件内容。
+`load_workspace` must return a deterministically sorted snapshot and `truncated` flag within `MetadataLoadLimits`. `merge` never retries and returns `Updated`, `SkippedFresh`, `Contended`, `CapacityReached`, or `Failed`. `prune` may only be called by Lens's background runtime. `MetadataError` carries only a category and safe summary — never raw paths or file contents.
 
-SessionMetadataDelta 由纯函数 project_metadata(&ValidatedEnvelope) 生成，adapter 不得直接构造 metadata 记录。
+`SessionMetadataDelta` is produced exclusively by the pure function `project_metadata(&ValidatedEnvelope)`; adapters never construct metadata records directly.
 
 ~~~rust
 fn project_metadata(
@@ -1309,7 +1307,7 @@ fn project_metadata(
 ) -> BoundedVec<SessionMetadataDelta, 64>;
 ~~~
 
-### 10.6 Live transport 与 ObservationDispatcher
+### 10.6 Live Transport and ObservationDispatcher
 
 ~~~rust
 trait LiveObservationPublisher: Send + Sync {
@@ -1368,20 +1366,20 @@ impl ObservationDispatcher<'_> {
 }
 ~~~
 
-ObservationDispatcher 是 Hook emitter 路径的具体类型，不定义 trait。Provider envelope 由 AgentRuntime 直接走同一 registry/contract validation，不经过 metadata fallback dispatcher。dispatch(event, contract, deadline) 保留单 deadline 便利入口；Hook 使用 dispatch_with_budget(event, contract, live_deadline, metadata_budget) 保证 live 与 fallback 预算独立。固定语义是：
+`ObservationDispatcher` is a concrete type for the Hook emitter path, not a trait. Provider envelopes go straight through the same registry/contract validation inside `AgentRuntime` without passing through the metadata-fallback dispatcher. `dispatch(event, contract, deadline)` remains a single-deadline convenience entry point; Hooks call `dispatch_with_budget(event, contract, live_deadline, metadata_budget)` to keep live and fallback budgets independent. Fixed dispatch semantics:
 
-1. 先执行 AdapterRegistry::validate_envelope；结构、epoch 或 capability 失败时返回 RejectedInvalid。
-2. 尝试 LiveObservationPublisher.publish，线上 framing 只编码已验证 EventEnvelope。
-3. 所有匹配 receiver Accepted 时返回 LiveAccepted，不由 emitter 写 metadata。
-4. Partial 或其他非 Accepted 结果通过 project_metadata 从 ValidatedEnvelope 生成 delta；Hook event 的同-session facts 先折叠成一个 delta，再调用 SessionMetadataStore.merge。
-5. 缺少 SessionRef 时不创建 metadata，只返回 IgnoredNoSession。
-6. 任何 I/O 失败都是有界结果，不 panic、不重试、不改变 Code Agent 的退出状态。
+1. Run `AdapterRegistry::validate_envelope`; on structural, epoch, or capability failure, return `RejectedInvalid`.
+2. Attempt `LiveObservationPublisher.publish`, encoding only the validated `EventEnvelope` on the wire.
+3. If all matching receivers return `Accepted`, return `LiveAccepted` without writing metadata from the emitter.
+4. On `Partial` or any non-`Accepted` outcome, project deltas from `ValidatedEnvelope` via `project_metadata`, fold same-session facts from the Hook event into one delta, and invoke `SessionMetadataStore.merge`.
+5. If no `SessionRef` is present, write no metadata and return `IgnoredNoSession`.
+6. Every I/O failure produces a bounded outcome with zero panics, zero retries, and no impact on the Code Agent's exit status.
 
-Emitter 侧 validation 只是尽早拒绝错误，不能替代信任边界。LiveObservationReceiver 在 ACK_ACCEPTED 前必须按 current-user peer、install identity、ObserverId、ObserverInstanceId、epoch 和当前 InstanceContract 重新执行 envelope validation；install 不一致归类为 StateRootMismatch，其余验证失败返回 Invalid/Rejected，不能把发送方附带的 authority 当成已授权事实。
+Emitter-side validation fails fast on malformed inputs but does not replace the trust boundary. Before returning `ACK_ACCEPTED`, `LiveObservationReceiver` must re-validate the envelope against current-user peer identity, install identity, `ObserverId`, `ObserverInstanceId`, epoch, and the active `InstanceContract`; install mismatch classifies as `StateRootMismatch`, and any other failure returns `Invalid`/`Rejected`. Authority claimed by the sender is never trusted unconditionally.
 
 ### 10.7 AgentRuntime
 
-AgentRuntime 是具体 background runtime，不是扩展 SPI。它与 App 之间只交换有界 request/completion：
+`AgentRuntime` is a concrete background runtime, not an extension SPI. It communicates with `App` strictly through bounded requests and completions:
 
 ~~~rust
 enum AgentRuntimeRequest {
@@ -1437,11 +1435,11 @@ impl AgentRuntimeHandle {
 }
 ~~~
 
-Request 与 completion queue 都必须 bounded。submit 不阻塞 UI thread；queue 已满时立即返回 RuntimeBackpressure。AgentRuntime 为 provider connection/reconcile 和 evidence expiry 维护有界任务集合与最小堆，不引入 UI-thread timer。到期时发出 EvidenceExpired；即使没有新 Agent event，App 仍能把 Freshness/Activity 正确降级。
+Both request and completion queues are bounded. `submit` never blocks the UI thread and immediately returns `RuntimeBackpressure` when full. `AgentRuntime` maintains a bounded task set and min-heap for provider connections, reconciles, and evidence expiry without adding timers to the UI thread. When evidence expires, it emits `EvidenceExpired`, allowing `App` to downgrade `Freshness`/`Activity` accurately even when no new Agent events arrive.
 
-App::poll_background 通过 try_next 有界拉取 completion，先校验 generation，再将 envelope/expiry 交给 AgentState；旧 workspace 的 completion 不得修改当前 state。Provider queue drop 必须先产生 ProviderStatus::GapDetected，再安排 reconcile，不能只增加计数后继续运行。
+`App::poll_background` drains completions boundedly via `try_next`, checks `generation` first, and forwards envelopes and expiries to `AgentState`; completions from a stale workspace generation must never mutate current state. A provider queue drop must emit `ProviderStatus::GapDetected` and schedule a reconcile rather than merely incrementing a counter and continuing.
 
-### 10.8 AgentState 与 AgentViewState
+### 10.8 AgentState and AgentViewState
 
 ~~~rust
 impl AgentState {
@@ -1488,9 +1486,9 @@ enum ApplyDisposition {
 }
 ~~~
 
-AgentState 不读文件、不访问 IPC、不调用 adapter。apply_envelope 按 8.4 的固定顺序执行 snapshot/event reconcile、幂等、epoch/sequence、expiry 和 authority 规则，再原子应用 EventEnvelope 内的 bounded facts、执行 any-event session upsert 与 monotonic merge。expire_evidence 只移除到期候选并重新仲裁，不合成终态。App 将 ApplyResult.metadata_deltas 和 expiry_updates 作为 bounded request 发回 AgentRuntime。UI 只获取不含 raw identity 和 I/O handle 的 AgentViewState。
+`AgentState` reads no files, touches no IPC, and calls no adapters. `apply_envelope` enforces the fixed acceptance order from §8.4 — snapshot/event reconciliation, idempotency, epoch/sequence, expiry, and authority rules — then atomically applies the bounded facts inside `EventEnvelope` with any-event session upsert and monotonic merge. `expire_evidence` removes only expired candidates and re-arbitrates without synthesizing terminal states. `App` forwards `ApplyResult.metadata_deltas` and `expiry_updates` back to `AgentRuntime` as bounded requests. The UI consumes only `AgentViewState`, which carries neither raw identities nor I/O handles.
 
-### 10.9 InstanceContract 与动态 capability
+### 10.9 InstanceContract and Dynamic Capabilities
 
 ~~~rust
 struct InstanceContract {
@@ -1539,73 +1537,73 @@ enum AcquisitionMode {
 }
 ~~~
 
-InstanceContract 由 adapter 的静态 template 与 provider/emitter 的实际 probe 共同产生；probe 只能收窄 template，不能扩大。Hook payload 或远端 provider response 中自报的 authority 不被直接信任，必须由本地 adapter/provider 代码和已验证版本映射确认。字段包括：
+`InstanceContract` is produced jointly from an adapter's static template and an actual provider/emitter probe; probing may only narrow the template, never widen it. Self-reported authority inside Hook payloads or remote provider responses is never trusted directly — it must be backed by local adapter/provider code and verified version mappings. Covered fields include:
 
-- presence identity/liveness；
-- session_ref_events；
-- agent_ref_events；
-- native_session_start/session_end；
-- native_turn_id 与 stable_turn_key_across_events；
-- permission_events 与 tool_coverage；
-- subagent_topology；
-- change_evidence 与 artifact_evidence；
-- snapshot scope/completeness/watermark；
-- stream epoch/sequence/reset/gap；
-- reload/trust/instrumentation requirement；
-- interface stability 与 live delivery。
+- presence identity and liveness;
+- `session_ref_events`;
+- `agent_ref_events`;
+- `native_session_start` / `session_end`;
+- `native_turn_id` and `stable_turn_key_across_events`;
+- `permission_events` and `tool_coverage`;
+- `subagent_topology`;
+- `change_evidence` and `artifact_evidence`;
+- snapshot scope, completeness, and watermark;
+- stream epoch, sequence, reset, and gap semantics;
+- reload, trust, and instrumentation requirements;
+- interface stability and live delivery.
 
-CapabilitySupport 只能是 Confirmed、Partial、Unsupported 或 Unknown；EvidenceAuthority 只能是 Authoritative、Observational 或 None；InterfaceStability 至少区分 Stable、VersionedExperimental、PrivateExperimental 和 Unknown，并附带 bounded reason。Contract 声明该 instance 的上限，AgentObservation.evidence 声明单条证据的实际值，实际值只能等于或低于上限。
+`CapabilitySupport` is strictly `Confirmed`, `Partial`, `Unsupported`, or `Unknown`; `EvidenceAuthority` is strictly `Authoritative`, `Observational`, or `None`; `InterfaceStability` distinguishes at minimum `Stable`, `VersionedExperimental`, `PrivateExperimental`, and `Unknown`, each with a bounded reason. The contract defines the instance ceiling, while `AgentObservation.evidence` records the actual level of an individual fact, which must be equal to or lower than that ceiling.
 
-Contract 是 per-instance 且可按 revision 更新。以同时提供 screen inference 与 lifecycle hook authority 的聚合型 runtime 为例，server instance contract 可以声明“Activity 最大可达 Authoritative，且每条记录提供 authority/provenance flag”；具体 pane observation 仍必须根据当时 flag 发出 Authoritative 或 Observational EvidenceClaim。单个 pane 的 hook clear/process takeover 通常只改变该 pane evidence，不抬升整个 instance；provider/manifest/protocol version 或全局语义变化才更新 ContractRevision。Contract downgrade 使受影响 evidence 重新验证/过期并触发 snapshot reconcile，但不直接伪造新状态。Core 和 UI 只根据 InstanceContract、EvidenceClaim 和 DecisionTrace 决定 completeness，不得根据 observer/subject 名称分支。
+Contracts are per-instance and updatable by revision. For example, in an aggregated runtime that combines screen inference with lifecycle hook authority, the server instance contract may declare "Activity up to `Authoritative`, with per-record authority/provenance flags," while each pane observation still emits an `Authoritative` or `Observational` `EvidenceClaim` according to its current flag. A hook clear or process takeover on a single pane alters only that pane's evidence without lifting the whole instance; only provider, manifest, or protocol version changes — or global semantic shifts — advance `ContractRevision`. A contract downgrade re-validates or expires affected evidence and triggers a snapshot reconcile without fabricating replacement states. Core and UI derive completeness strictly from `InstanceContract`, `EvidenceClaim`, and `DecisionTrace`, never branching on observer or subject names.
 
-### 10.10 Integration management 边界
+### 10.10 Integration Management Boundary
 
-真实 adapter 未来可能需要 install/remove/status/doctor/reload，但该控制面不属于 CodeAgentAdapter 或 ObservationProvider。首期 core 只保留独立边界，不实现 production manager：
+Real adapters may require `install`/`remove`/`status`/`doctor`/`reload`, but that control plane does not belong in `CodeAgentAdapter` or `ObservationProvider`. The core keeps an independent boundary without coupling installation management into the observation path:
 
-- ObservationProvider 永远不能隐式安装 Hook、修改配置或开启 feature flag；
-- status/doctor 是只读诊断，可以生成安全化 IntegrationHealth；
-- install/remove/reload 必须由显式用户动作触发，先生成 plan，使用原子合并与可逆备份，不能覆盖无关用户配置；
-- executable assets 随 Latte Lens 版本发布并校验，不从 detection manifest 或远程 provider 动态下载执行；
-- IntegrationHealth 可以影响 InstanceContract 的 `requires_instrumentation` 和 availability，但不能直接伪造 AgentObservation。
+- `ObservationProvider` must never implicitly install Hooks, modify configuration, or enable feature flags;
+- `status`/`doctor` are read-only diagnostics that may produce a sanitized `IntegrationHealth`;
+- `install`/`remove`/`reload` must be triggered by an explicit user action, generate a plan first, apply atomic merges with reversible backups, and preserve unrelated user configuration;
+- executable assets ship with and are verified by the Latte Lens release — never downloaded dynamically from detection manifests or remote providers;
+- `IntegrationHealth` may inform `InstanceContract`'s `requires_instrumentation` and availability, but may never fabricate `AgentObservation` facts.
 
-这沿用成熟终端运行时将 detection、integration 和 resume 分层的经验，但 Lens 不提供 resume，也不把安装管理耦合进 reducer/runtime。
+This follows mature terminal runtimes' separation of detection, integration, and resume, while Lens provides no resume and keeps installation management decoupled from the reducer and runtime.
 
-## 11. 当前实现边界
+## 11. Current Implementation Boundary
 
-当前已经实现 vendor-neutral core，以及 Codex command-hook、Claude Code command-hook、OpenCode plugin-event、TraeX command-hook 四个 adapter。四者共用同一 Hook CLI、exact-workspace 路由、live fan-out、metadata fallback、IdentityKeyer 和有界 JSON 安全边界；core/runtime/UI 中没有 observer-specific 分支。
+The vendor-neutral core and five explicitly approved real observers are currently implemented and registered in the production registry: four hook/plugin adapters (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, and `bytedance/traex-hook`) plus the read-only snapshot provider `herdr/cli-snapshot` (gated at bootstrap by `HERDR_ENV` + `HERDR_SOCKET_PATH`). The four hook/plugin adapters share the same Hook CLI, exact-workspace routing, live fan-out, metadata fallback, `IdentityKeyer`, and bounded JSON safety boundary, while `herdr/cli-snapshot` enters the same `AdapterRegistry`, `InstanceContract`, and `AgentState` reducer via the `ObservationProvider` snapshot path. Core, runtime, and UI contain no observer-specific branches.
 
 ### 11.1 Codex Hooks
 
-- Codex adapter 以 `openai/codex-hook` 注册，不创建默认 decoder；
-- `latte-lens hook --observer openai/codex-hook --event <Event> --workspace .` 解码 Codex 官方 command-hook JSON；
-- 支持 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PermissionRequest`、`PostToolUse`、`SubagentStart`、`SubagentStop` 与 `Stop`；`PreCompact`/`PostCompact` 经过有界 JSON 校验后安全忽略；
-- 不读取或保存 `prompt`、`tool_input`、`tool_response`、`last_assistant_message`、`transcript_path`、`agent_transcript_path`、`model` 或 raw `cwd`；官方明确把 transcript 格式标为不稳定接口；
-- `session_id`、`turn_id`、`tool_use_id` 与 `agent_id` 只在 IdentityKeyer 边界内用于 install-scoped HMAC；core、metadata、IPC 和 UI 只接收稳定 digest；
-- SessionStart 证明 `Lifecycle=Open`，但 Codex 没有 SessionEnd Hook，因此 Stop 只完成 turn 并设置短期 Idle evidence，绝不结束 session；
-- PermissionRequest 只证明 Requested；PostToolUse 只证明受支持工具完成，不读取 tool result 猜测 success/failure；Codex 官方说明工具拦截并不完整，因此 Activity、Turn、Permission、Tool 与 AgentTopology capability 均声明 Partial；
-- activity evidence 使用 30 秒 lease；没有新 Hook 时回退 Unknown，不把一次 Working/Idle 永久化为当前状态；
-- `latte-lens hooks setup` 作为独立、显式、可逆的产品动作，语义合并用户级 `.codex/hooks.json`；它不修改 `config.toml`、项目配置或 Hook 信任状态。
+- The Codex adapter registers under `openai/codex-hook`, without creating a default decoder;
+- `latte-lens hook --observer openai/codex-hook --event <Event> --workspace .` decodes Codex's official command-hook JSON;
+- Supports `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `SubagentStart`, `SubagentStop`, and `Stop`; `PreCompact`/`PostCompact` are safely ignored after bounded JSON validation;
+- Never reads or persists `prompt`, `tool_input`, `tool_response`, `last_assistant_message`, `transcript_path`, `agent_transcript_path`, `model`, or raw `cwd`; Codex explicitly documents transcript formats as unstable interfaces;
+- `session_id`, `turn_id`, `tool_use_id`, and `agent_id` cross only into `IdentityKeyer` for install-scoped HMAC derivation; core, metadata, IPC, and UI receive only stable digests;
+- `SessionStart` proves `Lifecycle = Open`, whereas Codex has no `SessionEnd` Hook, so `Stop` completes only the turn and sets short-lived `Idle` evidence without ever ending the session;
+- `PermissionRequest` proves only `Requested`; `PostToolUse` proves only completion of supported tools and never inspects tool results to guess success/failure. Because Codex documents that tool interception is incomplete, `Activity`, `Turn`, `Permission`, `Tool`, and `AgentTopology` all declare `Partial`;
+- Activity evidence carries a 30-second lease; absent fresh Hooks, it falls back to `Unknown` rather than making a past `Working`/`Idle` permanent;
+- `latte-lens hooks setup` is a standalone, explicit, reversible product command that semantically merges user-level `.codex/hooks.json` without modifying `config.toml`, project configuration, or Hook trust state. For full configuration, exact-workspace scoping, and recovery boundaries, see [Codex Hooks Integration](../integrations/codex-hooks.md) and [Code Agent Hook Setup and Recovery](../integrations/hook-setup.md).
 
-`Partial` 的边界是具体能力缺口，不是笼统降级：
+`Partial` denotes concrete capability boundaries rather than vague degradation:
 
-| Domain | 已证明 | 尚不完整 |
+| Domain | Proven | Incomplete |
 |---|---|---|
-| Lifecycle | `SessionStart` 证明 Open | 没有 SessionEnd 和 lifecycle snapshot，无法确认退出 |
-| Activity | prompt/tool/permission/Stop 事件提供带 lease 的状态点 | 没有 current-state snapshot，漏 Hook 后只能回到 Unknown |
-| Turn | 已观察的 turn hook 带稳定 `turn_id` | 没有历史/snapshot，无法恢复未观察 turn |
-| Permission | `PermissionRequest` 证明 Requested | 不暴露 allow/deny/cancel resolution |
-| Tool | 已拦截工具的 Pre/Post 证明 Started/Completed | Codex 工具拦截不完整，不推断 success/failure，也不能恢复漏事件 |
-| AgentTopology | SubagentStart/Stop 证明直接 start/stop | 没有 topology snapshot，无法恢复启动前或漏掉的 subagent |
+| Lifecycle | `SessionStart` proves `Open` | No `SessionEnd` or lifecycle snapshot; cannot confirm exit |
+| Activity | Prompt/tool/permission/`Stop` events provide lease-backed state points | No current-state snapshot; missed Hooks fall back to `Unknown` |
+| Turn | Observed turn hooks carry stable `turn_id` | No history/snapshot; cannot recover unobserved turns |
+| Permission | `PermissionRequest` proves `Requested` | Does not expose allow/deny/cancel resolution |
+| Tool | Pre/Post for intercepted tools prove `Started`/`Completed` | Codex tool interception is incomplete; does not infer success/failure or recover missed events |
+| AgentTopology | `SubagentStart`/`Stop` prove direct starts/stops | No topology snapshot; cannot recover pre-existing or missed subagents |
 
-Change 与 Artifact 当前为 Unsupported；Codex Hook adapter 不读取 diff、文件内容或产物。Snapshot 与可重放 stream 也为 Unsupported，因此进程重启后只能从 metadata 摘要恢复，不能恢复 live timeline。
+`Change` and `Artifact` are currently `Unsupported`; the Codex Hook adapter never reads diffs, file contents, or artifacts. `Snapshot` and replayable streams are likewise `Unsupported`, so process restarts recover only metadata summaries and not live timelines.
 
-验证包含 adapter UT、官方 release 文档形状 fixture、production registry contract、离线 metadata fallback CLI E2E，以及 `latte-lens hook` 子进程到运行中 receiver 的 live E2E。所有进程级测试隔离 HOME、state root、runtime root 与 workspace，并对 prompt/transcript/cwd/native ID 做 byte canary 扫描；它们不读取或修改真实用户 Codex 配置。`make codex-hooks-canary` 还会用隔离 CODEX_HOME、loopback mock Responses provider 与本机已安装 Codex binary 验证 SessionStart 的最终命令接线；该 canary 默认 ignored、不进入常规 CI，也不能替代后续完整 turn/tool/subagent compatibility matrix。
+Verification covers adapter unit tests, official release-doc shape fixtures, production registry contracts, offline metadata-fallback CLI E2E, and live E2E from a `latte-lens hook` subprocess to a running receiver. All process-level tests isolate `HOME`, state root, runtime root, and workspace, and run byte-canary scans for prompts, transcripts, raw `cwd`, and native IDs; they never read or modify real user Codex configuration. `make codex-hooks-canary` additionally verifies final `SessionStart` wiring using an isolated `CODEX_HOME`, a loopback mock Responses provider, and a locally installed Codex binary; that canary is `#[ignore]` by default, excluded from regular CI, and does not substitute for a full turn/tool/subagent compatibility matrix.
 
-未来的单个 Code Agent 或聚合运行时集成仍必须作为独立工作项，只能通过 CodeAgentAdapter、可选 ObservationProvider、LiveObservationPublisher 和独立安装器边界接入，不得修改 AgentState 或 UI 的 observer/subject-specific 分支。
+Future single-agent or aggregated-runtime integrations must remain independent work items wired solely through `CodeAgentAdapter`, optional `ObservationProvider`, `LiveObservationPublisher`, and the separate installer boundary, with no observer- or subject-specific branches in `AgentState` or the UI.
 
-#### Codex 配置契约
+#### Codex Configuration Contract
 
-安装器经用户交互确认或 `-y` 自动化确认后执行 `latte-lens hooks setup`，把下列 command Hook 合并到 `$CODEX_HOME/hooks.json`，未设置 `CODEX_HOME` 时使用 `$HOME/.codex/hooks.json`。Setup 保留其他字段和 handler，失败时从事务备份恢复。手工验证时，也可以在隔离的 Codex 配置目录中为每个事件配置：
+After interactive confirmation or `-y` automation confirmation, `latte-lens hooks setup` merges the following command Hooks into `$CODEX_HOME/hooks.json` (or `$HOME/.codex/hooks.json` when `CODEX_HOME` is unset). Setup preserves unrelated fields and handlers and restores from a transactional backup on failure. For manual verification in an isolated Codex config directory, each event can also be configured directly as:
 
 ~~~text
 latte-lens hook --observer openai/codex-hook --event SessionStart --workspace .
@@ -1618,322 +1616,339 @@ latte-lens hook --observer openai/codex-hook --event SubagentStop --workspace .
 latte-lens hook --observer openai/codex-hook --event Stop --workspace .
 ~~~
 
-Codex 在 session cwd 中执行 command，`codex -C <path>` 选择的目录就是该 session cwd。因此每条 command 必须显式传递 `--workspace .`：它把 Hook 绑定到 `-C` 选择的精确目录，同时避免把 raw cwd 写进配置。Lens 与 Hook CLI 都把各自启动的 canonical 目录作为 workspace；只有目录精确相同时才实时感知。相同目录中的多个 Codex session 仍通过各自 SessionKey 独立展示。Hook 必须保持 stdout/stderr 为空并始终 fail-open；配置 timeout 建议为 1 秒，内部 live 与 metadata budget 仍分别受 5 ms 与 2 ms 上限约束。
+Codex executes hook commands in the session `cwd`, which is the directory selected by `codex -C <path>`. Every command must therefore pass `--workspace .` explicitly: this binds the Hook to the exact directory chosen by `-C` without writing raw `cwd` values into configuration. Both Lens and the Hook CLI use their exact canonical startup directory as the workspace, so live observation triggers only when both directories match identically. Multiple Codex sessions in the same directory still appear independently via their distinct `SessionKey`s. Hooks must keep stdout/stderr empty and always fail open; a 1-second configured timeout is recommended while internal live and metadata budgets remain capped at 5 ms and 2 ms respectively.
 
 ### 11.2 Claude Code Hooks
 
-Claude Code adapter 使用 observer `anthropic/claude-code-hook`，支持官方 command Hook 的以下事件：
+The Claude Code adapter registers under observer `anthropic/claude-code-hook` and supports the following official command-hook events:
 
-- `SessionStart`、`SessionEnd`；
-- `UserPromptSubmit`、`Stop`、`StopFailure`；
-- `PreToolUse`、`PostToolUse`、`PostToolUseFailure`；
-- `PermissionRequest`、`PermissionDenied`；
-- `SubagentStart`、`SubagentStop`。
+- `SessionStart`, `SessionEnd`;
+- `UserPromptSubmit`, `Stop`, `StopFailure`;
+- `PreToolUse`, `PostToolUse`, `PostToolUseFailure`;
+- `PermissionRequest`, `PermissionDenied`;
+- `SubagentStart`, `SubagentStop`.
 
-`PreCompact` / `PostCompact` 经过有界 JSON 校验后安全忽略；其他尚未声明的事件返回 UnsupportedEvent，不猜测映射。Adapter 只读取 `session_id`、可选 `prompt_id`、`tool_use_id`、`agent_id`、`agent_type`、`source`、`trigger` 和 `tool_name`。`prompt`、`tool_input`、`tool_response`、`error`、`error_details`、`reason`、`last_assistant_message`、`transcript_path`、`agent_transcript_path`、`model`、`permission_mode` 与 raw `cwd` 均被语法校验并跳过。
+`PreCompact` and `PostCompact` are safely ignored after bounded JSON validation; any other undeclared event returns `UnsupportedEvent` without speculative mapping. The adapter reads only `session_id`, optional `prompt_id`, `tool_use_id`, `agent_id`, `agent_type`, `source`, `trigger`, and `tool_name`. `prompt`, `tool_input`, `tool_response`, `error`, `error_details`, `reason`, `last_assistant_message`, `transcript_path`, `agent_transcript_path`, `model`, `permission_mode`, and raw `cwd` are syntax-validated and skipped.
 
-| Domain | Support | 证据边界 |
+| Domain | Support | Evidence boundary |
 |---|---|---|
-| Session | Confirmed | 所有已支持 Hook 都携带 `session_id` |
-| Lifecycle | Confirmed | SessionStart/SessionEnd 分别证明 Open/Ended |
-| Activity | Partial | 只有 30 秒 lease 的事件状态点，没有 current-state snapshot |
-| Turn | Partial | `prompt_id` 从 Claude Code 2.1.196 起提供；旧版本和漏事件不能恢复 turn |
-| Permission | Partial | 能看到 Requested 与 auto-mode Denied，看不到用户 allow/deny/cancel 结果 |
-| Tool | Confirmed | Pre、成功 Post、失败 Post 分别证明 Started/Completed/Failed |
-| AgentTopology | Partial | SubagentStart/Stop 是增量事件，没有 topology snapshot |
+| Session | Confirmed | Every supported Hook carries `session_id` |
+| Lifecycle | Confirmed | `SessionStart`/`SessionEnd` prove `Open`/`Ended` respectively |
+| Activity | Partial | Event-driven state points with a 30 s lease only; no current-state snapshot |
+| Turn | Partial | `prompt_id` is available starting in Claude Code 2.1.196; older versions and missed events cannot recover turns |
+| Permission | Partial | Observes `Requested` and auto-mode `Denied`, not interactive user allow/deny/cancel decisions |
+| Tool | Confirmed | `PreToolUse`, `PostToolUse`, and `PostToolUseFailure` prove `Started`/`Completed`/`Failed` |
+| AgentTopology | Partial | `SubagentStart`/`Stop` are incremental events with no topology snapshot |
 
-Change、Artifact、Snapshot 与可重放 stream 当前为 Unsupported。Stop/StopFailure 只结束或失败当前 turn，并设置短期 Idle evidence；只有 SessionEnd 才结束 session。缺少 `prompt_id` 时，UserPromptSubmit 只能生成 UnattributedEvidence，Stop/StopFailure 不会伪造 TurnKey 或 terminal turn。
+`Change`, `Artifact`, `Snapshot`, and replayable streams are currently `Unsupported`. `Stop` and `StopFailure` only complete or fail the current turn and emit short-lived `Idle` evidence; only `SessionEnd` ends the session. When `prompt_id` is absent, `UserPromptSubmit` emits only `UnattributedEvidence`, and `Stop`/`StopFailure` never fabricate a `TurnKey` or close an arbitrary turn.
 
-Claude Code 的 command Hook 使用 `${CLAUDE_PROJECT_DIR}` 表示 session project root。配置必须通过 exec-form `args` 把它传给 `--workspace`，避免 session 中途 `cd` 后把同一 Agent 错误归入另一个 Lens 工作区。`latte-lens hooks setup` 语义合并用户级 `~/.claude/settings.json` 或 `CLAUDE_CONFIG_DIR/settings.json`，不修改项目 `.claude/settings.json` 或 `.claude/settings.local.json`。完整配置与恢复边界见 [Claude Code Hooks 集成](../integrations/claude-code-hooks.md) 和 [Code Agent Hooks 安装与恢复](../integrations/hook-setup.md)。
+Claude Code command Hooks expose `${CLAUDE_PROJECT_DIR}` as the session project root. Configuration must pass it via exec-form `args` to `--workspace` so that a mid-session `cd` does not misattribute the Agent to a different Lens workspace. `latte-lens hooks setup` semantically merges user-level `~/.claude/settings.json` or `$CLAUDE_CONFIG_DIR/settings.json`, without touching project `.claude/settings.json` or `.claude/settings.local.json`. For full configuration and recovery boundaries, see [Claude Code Hooks Integration](../integrations/claude-code-hooks.md) and [Code Agent Hook Setup and Recovery](../integrations/hook-setup.md).
 
-验证包含官方文档形状 UT、production registry contract、最终二进制 exact-workspace offline/live E2E，以及 `make claude-hooks-canary`。Canary 使用隔离 HOME、显式临时 settings、dummy API key、loopback failure backend 和本机已安装 Claude CLI，只证明 SessionStart 最终接线，不代表完整事件/版本/平台矩阵。
+Verification covers official-doc shape unit tests, production registry contracts, final-binary exact-workspace offline/live E2E, and `make claude-hooks-canary`. The canary uses an isolated `HOME`, an explicit temporary settings file, a dummy API key, a loopback failure backend, and a locally installed Claude CLI; it proves only end-to-end `SessionStart` wiring and not the full event/version/platform matrix.
 
 ### 11.3 OpenCode Plugins
 
-OpenCode adapter 使用 observer `opencode/plugin`。本地 JavaScript bridge 从官方插件上下文取得精确 `directory`，把 native 事件裁剪成有界 identity/state 字段，再调用同一个 `latte-lens hook`：
+The OpenCode adapter registers under observer `opencode/plugin`. A local JavaScript bridge obtains the exact `directory` from the official plugin context, trims native events down to bounded identity/state fields, and invokes the same `latte-lens hook`:
 
-- `session.created`、`session.updated`、`session.deleted` 映射 Session/Lifecycle；
-- `session.status` 的 busy/retry/idle 映射权威 Activity；`session.idle` 因为紧随 status idle 发布而不重复转发；
-- user `message.updated` 建立 Turn，status idle 完成当前关联 turn，`session.error` 只失败当前 turn；
-- `permission.asked`/`permission.replied` 映射 Requested、Granted、Denied；
-- `tool.execute.before`/`tool.execute.after` 映射 Started/Completed，tool error `message.part.updated` 补齐 Failed；
-- child session 的 `parentID` 映射父 session 下的 subagent Observed/Released。
+- `session.created`, `session.updated`, and `session.deleted` map to `Session`/`Lifecycle`;
+- `session.status` (`busy`/`retry`/`idle`) maps to authoritative `Activity`; `session.idle` is not double-forwarded because it immediately follows `status: idle`;
+- user `message.updated` opens a `Turn`, `status: idle` completes the associated turn, and `session.error` fails only the current turn;
+- `permission.asked`/`permission.replied` map to `Requested`, `Granted`, and `Denied`;
+- `tool.execute.before`/`tool.execute.after` map to `Started`/`Completed`, while tool-error `message.part.updated` supplies `Failed`;
+- child session `parentID` maps to subagent `Observed`/`Released` under the parent session.
 
-| Domain | Support | 证据边界 |
+| Domain | Support | Evidence boundary |
 |---|---|---|
-| Session | Confirmed | 支持的 native event 都携带 `sessionID` |
-| Lifecycle | Confirmed | session.created/deleted 是 native boundary |
-| Activity | Confirmed | session.status 明确区分 busy/retry/idle |
-| Turn | Partial | 完成/失败依赖插件进程内的 user message correlation，无 turn snapshot |
-| Permission | Partial | interactive asked/replied 可见，规则自动决策不可见 |
-| Tool | Confirmed | before/after 与 error part 覆盖开始和成功/失败终态 |
-| AgentTopology | Partial | parentID 是权威关系，但没有现存 topology snapshot |
+| Session | Confirmed | Supported native events carry `sessionID` |
+| Lifecycle | Confirmed | `session.created`/`session.deleted` are native lifecycle boundaries |
+| Activity | Confirmed | `session.status` explicitly distinguishes `busy`/`retry`/`idle` |
+| Turn | Partial | Completion/failure relies on in-plugin user-message correlation with no turn snapshot |
+| Permission | Partial | Interactive `asked`/`replied` are visible; rule-based auto-decisions are not |
+| Tool | Confirmed | `before`/`after` and error parts cover start plus success/failure terminal states |
+| AgentTopology | Partial | `parentID` is authoritative, but no existing topology snapshot is available |
 
-插件不会转发 prompt/message、title、model、tool args/output、permission patterns/metadata、error、diff/file path 或 raw directory/worktree。`session.diff` 表达 current snapshot，而当前 Hook reducer 的 Change 是增量语义；为避免重复 snapshot 错误累加，Change 保持 Unsupported，等待 OpenCode read-only provider/snapshot slice。Artifact、Snapshot 和可重放 stream 同样 Unsupported。
+The plugin never forwards prompts/messages, titles, models, tool args/outputs, permission patterns/metadata, error text, diffs/file paths, or raw directory/worktree strings. Because `session.diff` represents a current snapshot while the Hook reducer's `Change` semantics are incremental, `Change` remains `Unsupported` to avoid double-counting repeated snapshots until an OpenCode read-only provider/snapshot slice lands. `Artifact`, `Snapshot`, and replayable streams are likewise `Unsupported`.
 
-插件使用无 shell 的参数数组启动 Hook、丢弃 stdout/stderr、1 秒超时并始终 fail-open。`latte-lens hooks setup` 安装或升级用户级 `~/.config/opencode/plugins/latte-lens.js`，但拒绝覆盖无法识别为 Latte Lens 所有的同名文件。完整安装、exact-workspace、多 session/多 Lens 行为与数据边界见 [OpenCode 插件集成](../integrations/opencode-plugins.md)。验证包含 adapter UT、production registry contract、最终二进制 exact-workspace offline/live E2E，以及 `make opencode-plugin-canary`；真实 canary 使用隔离 HOME、临时本地插件和 loopback server 创建空 session，不读取用户配置、不调用模型、不访问公共网络。
+The plugin spawns `latte-lens hook` with a shell-free argument array, discards stdout/stderr, enforces a 1-second timeout, and always fails open. `latte-lens hooks setup` installs or upgrades user-level `~/.config/opencode/plugins/latte-lens.js` while refusing to overwrite an unrecognized file at that path. For full installation, exact-workspace, multi-session/multi-Lens behavior, and data boundaries, see [OpenCode Plugin Integration](../integrations/opencode-plugins.md). Verification covers adapter unit tests, production registry contracts, final-binary exact-workspace offline/live E2E, and `make opencode-plugin-canary`; the live canary uses an isolated `HOME`, a temporary local plugin, and a loopback server to create an empty session without reading user config, calling models, or accessing public networks.
 
 ### 11.4 TraeX Hooks
 
-TraeX adapter 使用独立 observer `bytedance/traex-hook` 与 subject `bytedance/traex`。部分 Hook 形状与 Codex 具有共同来源不构成 identity 等价证明；两者的 native session 不能跨 namespace 合并，TraeX 的 contract、authority、instance 和 epoch 均独立声明。
+The TraeX adapter registers under its own observer `bytedance/traex-hook` and subject `bytedance/traex`. Partial structural similarity to Codex Hooks does not prove identity equivalence: native sessions must never merge across namespaces, and TraeX declares its contract, authority, instance, and epoch independently.
 
-- `SessionStart` / `SessionEnd` 映射 Lifecycle Open / Ended；
-- `UserPromptSubmit` / `Stop` 映射 Turn Started / Completed；
-- `PreToolUse` / `PostToolUse` / `PostToolUseFailure` 映射 Tool Started / Completed / Failed；
-- `PermissionRequest` 只映射 Requested，不推断最终 decision；
-- `SubagentStart` / `SubagentStop` 映射 Agent Observed / Released；
-- `Notification`、`PreCompact`、`PostCompact` 经过有界 JSON 校验后忽略。
+- `SessionStart` / `SessionEnd` map to `Lifecycle` `Open` / `Ended`;
+- `UserPromptSubmit` / `Stop` map to `Turn` `Started` / `Completed`;
+- `PreToolUse` / `PostToolUse` / `PostToolUseFailure` map to `Tool` `Started` / `Completed` / `Failed`;
+- `PermissionRequest` maps only to `Requested` without inferring the final decision;
+- `SubagentStart` / `SubagentStop` map to `Agent` `Observed` / `Released`;
+- `Notification`, `PreCompact`, and `PostCompact` are ignored after bounded JSON validation.
 
-| Domain | Support | 证据边界 |
+| Domain | Support | Evidence boundary |
 |---|---|---|
-| Session | Confirmed | 所有支持事件都有 `session_id` |
-| Lifecycle | Confirmed | SessionStart/SessionEnd 是 native lifecycle boundary |
-| Activity | Partial | 只有 30 秒 lease 的事件状态，没有 current-state snapshot |
-| Turn | Partial | turn-scoped Hook 有 `turn_id`，但无法恢复漏事件与历史 turn |
-| Permission | Partial | 只看到 Requested，不暴露 allow/deny/cancel resolution |
-| Tool | Confirmed | Pre、成功 Post、失败 Post 覆盖开始和两种终态 |
-| AgentTopology | Partial | 只有增量 start/stop，没有 topology snapshot |
+| Session | Confirmed | Every supported event carries `session_id` |
+| Lifecycle | Confirmed | `SessionStart`/`SessionEnd` are native lifecycle boundaries |
+| Activity | Partial | Event-driven state with a 30 s lease only; no current-state snapshot |
+| Turn | Partial | Turn-scoped Hooks carry `turn_id`, but missed events and historical turns cannot be recovered |
+| Permission | Partial | Observes `Requested` only; does not expose allow/deny/cancel resolution |
+| Tool | Confirmed | Pre, successful Post, and failed Post cover start and both terminal states |
+| AgentTopology | Partial | Incremental start/stop only; no topology snapshot |
 
-Adapter 只选择性读取有界 identity/state 字段；prompt、tool input/output、error、assistant message、transcript、thread name、model、permission mode 与 raw cwd 均不会进入 core、IPC 或 metadata。当前接口稳定性声明为 `PrivateExperimental`，Change、Artifact、Snapshot 和可重放 stream 为 Unsupported。
+The adapter selectively reads only bounded identity/state fields; prompts, tool inputs/outputs, error text, assistant messages, transcripts, thread names, models, permission modes, and raw `cwd` never enter core, IPC, or metadata. Interface stability is declared `PrivateExperimental`, and `Change`, `Artifact`, `Snapshot`, and replayable streams remain `Unsupported`.
 
-用户级配置使用 `$HOME/.trae/hooks.json`；`latte-lens hooks setup` 在 `.trae` 已存在时语义合并完整 handler。项目级配置仍可使用工作区 `.trae/hooks.json`。每个 handler 在 session 工作区运行 `latte-lens hook --observer bytedance/traex-hook --event <Event> --workspace .`。完整安装、信任、exact-workspace 与版本差异见 [TraeX Hooks 集成](../integrations/traex-hooks.md)。验证包含 adapter UT、production registry contract、最终二进制 offline/live exact-workspace E2E，以及显式选择 binary 的 `make traex-hooks-canary TRAEX_BIN=/path/to/traex`；canary 只证明当前 TraeX binary 的 SessionStart 接线。
+User-level configuration uses `$HOME/.trae/hooks.json`; when `.trae` already exists, `latte-lens hooks setup` semantically merges the complete handler set. Project-level configuration may still use workspace `.trae/hooks.json`. Each handler runs `latte-lens hook --observer bytedance/traex-hook --event <Event> --workspace .` in the session workspace. For full setup, trust, exact-workspace, and version details, see [TraeX Hooks Integration](../integrations/traex-hooks.md). Verification covers adapter unit tests, production registry contracts, final-binary offline/live exact-workspace E2E, and `make traex-hooks-canary TRAEX_BIN=/path/to/traex`; the canary proves only `SessionStart` wiring for the specified TraeX binary.
 
-## 12. Latte Lens 模块实现
+### 11.5 Herdr Read-Only Snapshot Provider
+
+The Herdr observation bridge registers under observer `herdr/cli-snapshot` (`HerdrSnapshotProvider` + `herdr` adapter) and is activated in production bootstrap only when both `HERDR_ENV == "1"` and `HERDR_SOCKET_PATH` is non-empty. **S1 is implemented** (adapter, polling provider, Observational Activity fallback arbitration, production registry registration, and full contract/reducer/headless tests); **S2** (`state_change_seq` differential event stream) and **S3** (public stream API, privacy-reviewed `terminal_title` presentation evidence, remote `--machine` scope) are not yet implemented.
+
+- Executes only the read-only `argv` allowlist `herdr agent list` and `herdr --version` (no shell, 2 s timeout, 128 KiB / 64-entry caps, `AcquisitionMode::AggregatedSnapshot`, `InterfaceStability::VersionedExperimental`, `requires_instrumentation = false`);
+- Maps `claude` → `anthropic/claude-code`, `codex` → `openai/codex`, and `opencode` → `opencode/opencode`, reusing the exact byte-identical `AuthorityId` constants of the corresponding direct Hook adapters so native session UUIDs merge provably onto the same `SessionKey`; unmapped agent names emit unattributed `Presence` only;
+- Declares `Presence` (`Confirmed`, `Authoritative` scoped to this local server's agent panes), `Session` (`Partial`, entering as `DiscoveredMidSession` when first seen via snapshot), and `Activity` (`Partial`, `Observational` with provenance `AggregatedScreenInference` and a 60 s lease); `Lifecycle`, `Turn`, `Permission`, `Tool`, `AgentTopology`, `Change`, and `Artifact` remain `Unsupported`;
+- Participates in `Activity` arbitration via the bounded Observational fallback rule: unexpired `Authoritative` Hook evidence always wins (recording Herdr in `DecisionTrace.competing`), while Herdr's `Observational` evidence wins only when no unexpired `Authoritative` candidate exists;
+- Excludes `terminal_title`/`terminal_title_stripped` and remote `--machine` sessions, filters facts by exact `WorkspaceSelector` at snapshot delivery, and signals server restarts (`state_change_seq` regression or version change) via a two-beat `Unavailable` → `probe()` revision bump mechanism.
+
+For full field mappings, arbitration rules, polling behavior, and phased milestones, see [Herdr Read-Only Observation Provider Design](./herdr-observation-provider.md).
+
+## 12. Latte Lens Module Layout
 
 ~~~text
 src/
-  main.rs                  latte-lens CLI、fail-open hook 子命令与 TUI 启动分流
+  main.rs                  latte-lens CLI, fail-open hook subcommand, and TUI startup dispatch
   agent/
-    model.rs               AgentObservation 与 Session/Agent/Turn/Change/Artifact
+    mod.rs                 Public agent module exports and production adapter registry assembly
+    bounded.rs             Fixed-capacity BoundedString and BoundedVec privacy/memory primitives
+    error.rs               Typed adapter, IPC, metadata, and provider error enums
+    model.rs               AgentObservation and Session/Agent/Turn/Change/Artifact types
     envelope.rs            SnapshotEnvelope/EventEnvelope/StreamRef
     adapter.rs             CodeAgentAdapter/AdapterRegistry contract
-    hook_setup.rs          用户级 Hook 配置事务、双层备份、回滚与恢复
-    codex.rs               Codex command-hook bounded decode 与 normalize
-    claude.rs              Claude Code command-hook bounded decode 与 normalize
-    opencode.rs            OpenCode plugin-event bounded decode 与 normalize
-    traex.rs               TraeX command-hook bounded decode 与 normalize
-    hook_json.rs           vendor Hook 共用的有界 JSON 选择性读取器
-    provider.rs            ObservationProvider 与 provider instance lifecycle
+    hook_setup.rs          User-level hook config transactions, two-layer backups, rollback, and recovery
+    codex.rs               Codex command-hook bounded decode and normalization
+    claude.rs              Claude Code command-hook bounded decode and normalization
+    opencode.rs            OpenCode plugin-event bounded decode and normalization
+    traex.rs               TraeX command-hook bounded decode and normalization
+    herdr.rs               Herdr CLI snapshot bounded decode, SubjectNamespace mapping, and normalization
+    herdr_provider.rs      Read-only HerdrSnapshotProvider polling, bounded cache, and two-beat reset
+    hook_json.rs           Shared bounded selective JSON reader for vendor hooks and snapshots
+    provider.rs            ObservationProvider and provider instance lifecycle
     contract.rs            InstanceContract/CapabilityClaim
-    identity.rs            IdentityKeyer 与 SessionKey/AgentKey/TurnKey
-    crypto.rs              SHA-256/HMAC 与 install-scoped identity
-    workspace.rs           canonical exact-directory identity
-    live.rs                receiver registry、lease/TTL 与多 Lens fan-out
-    hook.rs                通用 Hook invocation → adapter → dispatcher
-    bootstrap.rs           production AgentRuntime/IPC 启动接线
-    dispatcher.rs          live-first 与 metadata fallback 路由
-    state.rs               snapshot/event reconcile 与 evidence arbitration
-    explain.rs             bounded DecisionTrace
-    runtime.rs             bounded request/completion、provider、expiry 与 generation
-    metadata.rs            metadata model、state root、store 与 retention
-    transport.rs           frame/ACK、in-memory、Unix socket 与 Windows named pipe
+    identity.rs            IdentityKeyer and SessionKey/AgentKey/TurnKey
+    crypto.rs              SHA-256/HMAC and install-scoped identity
+    workspace.rs           Canonical exact-directory identity
+    live.rs                Receiver registry, lease/TTL, and multi-Lens fan-out
+    hook.rs                Generic Hook invocation → adapter → dispatcher
+    bootstrap.rs           Production AgentRuntime/IPC startup wiring
+    dispatcher.rs          Live-first and metadata-fallback routing
+    state.rs               Snapshot/event reconciliation and evidence arbitration
+    explain.rs             Bounded DecisionTrace
+    runtime.rs             Bounded request/completion, provider, expiry, and generation management
+    metadata.rs            Metadata model, state root, store, and retention
+    transport.rs           Frame/ACK, in-memory, Unix socket, and Windows named pipe
   bin/
     agent_observability_harness.rs
-                            required-feature synthetic PTY binary
+                           Required-feature synthetic PTY binary
 scripts/
-  agent_e2e_tui.py         metadata-only → live 的 POSIX current-screen journey
+  agent_e2e_tui.py         POSIX current-screen journey from metadata-only to live
 ~~~
 
-接入规则：
+Integration rules:
 
-- AgentRuntime 独立于现有 serialized WorkerRuntime。
-- 使用 bounded channel，不复制 SearchRuntime unbounded channel。
-- App::poll_background 是唯一 reducer mutation seam。
-- workspace switch 增加 generation；旧 IPC/runtime result 在 mutation 前拒绝。
-- provider instance 使用独立 epoch；Gap/Reset/reconnect 必须 reconcile。
-- src/ui.rs 只消费 AgentViewState。
-- RepoPath 负责 nested repo 中的安全相对路径。
-- FakeAdapter、FakeProvider、InMemoryMetadataStore 和 FakePublisher 只放在 tests/support。
-- 当前不创建 adapters/ 或 vendors/ 生产目录。
+- `AgentRuntime` is independent of the existing serialized `WorkerRuntime`.
+- Use bounded channels — never copy `SearchRuntime`'s unbounded channel.
+- `App::poll_background` is the sole reducer mutation seam.
+- Workspace switches increment `generation`; stale IPC and runtime results are rejected before mutation.
+- Provider instances use independent epochs; `Gap`, `Reset`, and reconnects must reconcile.
+- `src/ui.rs` consumes only `AgentViewState`.
+- `RepoPath` owns safe relative paths across nested repositories.
+- `FakeAdapter`, `FakeProvider`, `InMemoryMetadataStore`, and `FakePublisher` live strictly under `tests/support`.
+- Do not create production `adapters/` or `vendors/` directories.
 
-## 13. 安全与隐私
+## 13. Security and Privacy
 
-- 默认 metadata-only。
-- install-scoped secret 只用于 HMAC identity，0600/current-user ACL。
-- state root 统一为 LATTE_LENS_STATE_DIR → LATTE_HOME/lens/state → user-home/.latte/lens/state。
-- Hook CLI 与 Lens 对同一 install ID 必须解析到同一 root identity；不一致时拒绝合并并报 StateRootMismatch。
-- runtime root 统一为 LATTE_LENS_RUNTIME_DIR → XDG_RUNTIME_DIR/latte-lens → current-user TMPDIR；receiver manifest 和 endpoint 不进入 durable state。
-- IPC 验证 current-user peer identity、protocol、receiver generation 和 membership。
-- Message 硬上限为 4 KiB；stdin 硬上限为 64 KiB。
-- Provider 单 item decode 输入硬上限为 64 KiB；snapshot 默认 256 items/256 KiB，超限显式 Truncated。
-- Provider 使用 read-only method allowlist，不调用 start/send/focus/resume/config mutation。
-- Metadata 文件硬上限为 4 KiB；startup scan/count 有界。
-- 拒绝 symlink/reparse/network share/special file。
-- 不记录 raw cwd/native IDs。
-- Hook CLI 日志和 stdout/stderr 严格为空。
-- Lens TUI 不直接执行文件或 IPC I/O。
+- Metadata-only by default.
+- Install-scoped secrets are used solely for HMAC identity keying (`0600` / current-user ACL).
+- Unified state root priority: `LATTE_LENS_STATE_DIR` → `LATTE_HOME/lens/state` → `<user-home>/.latte/lens/state`.
+- Hook CLI and Lens must resolve the same root identity for a given install ID; mismatches reject merges and report `StateRootMismatch`.
+- Unified runtime root priority: `LATTE_LENS_RUNTIME_DIR` → `$XDG_RUNTIME_DIR/latte-lens` → current-user `$TMPDIR`; receiver manifests and endpoints never enter durable state.
+- IPC verifies current-user peer identity, protocol version, receiver generation, and workspace membership.
+- Hard caps: 4 KiB per IPC message, 64 KiB on stdin.
+- Hard provider caps: 64 KiB decode input per item; 256 items / 256 KiB default per snapshot, marking `Truncated` explicitly when exceeded.
+- Providers enforce a read-only method allowlist and never call `start`, `send`, `focus`, `resume`, or config-mutation APIs.
+- Hard metadata file cap: 4 KiB; bounded startup scan and entry counts.
+- Reject symlinks, reparse points, network shares, and special files.
+- Never log raw `cwd` or native IDs.
+- Hook CLI logs and stdout/stderr remain strictly empty.
+- Lens TUI performs no direct file or IPC I/O.
 
-## 14. 分阶段实施
+## 14. Phased Implementation
 
-### C0：核心契约
+### C0: Core Contracts
 
-实现：
+Deliverables:
 
-- AgentObservation、ObservationEnvelope、SubjectNamespace/ObserverId 与所有引用类型；
-- CodeAgentAdapter、ObservationProvider、InstanceContract、IdentityKeyer、SessionMetadataStore 和 live transport traits；
-- ObservationDispatcher、AgentRuntime request/completion、AgentState/AgentViewState 签名；
-- tests/support 中的 fake 实现与 synthetic fixtures；
-- production `agent-observability` 默认启用；synthetic harness 仍只在 required test feature 下构建。
+- `AgentObservation`, `ObservationEnvelope`, `SubjectNamespace`/`ObserverId`, and all reference types;
+- `CodeAgentAdapter`, `ObservationProvider`, `InstanceContract`, `IdentityKeyer`, `SessionMetadataStore`, and live transport traits;
+- `ObservationDispatcher`, `AgentRuntime` request/completion types, and `AgentState`/`AgentViewState` signatures;
+- Fake implementations and synthetic fixtures under `tests/support`;
+- Production `agent-observability` enabled by default; synthetic harness built only behind a required test feature.
 
-验收：
+Acceptance:
 
-- FakeAdapter 只能输出 bounded AgentObservation facts 或 Ignore；FakeProvider 只能输出 bounded raw snapshot/event；
-- AdapterRegistry 拒绝重复 ObserverId，未知 ObserverId 不会回退到默认 decoder；
-- InstanceContract 限制 per-instance support/authority，EvidenceClaim 不能越权；
-- SubjectNamespace 与 ObserverId 分离，同一 native session 只有在 identity namespace/authority 可证明一致时合并；
-- adapter 无法绕过 IdentityKeyer 把 raw identity 放入 core model；
-- AgentState 不依赖 adapter、filesystem、IPC 或 UI；
-- UI 入口只接受 AgentViewState；
-- 生产 registry 只包含显式批准的 Codex、Claude Code、OpenCode 与 TraeX adapter，不包含 fake 或默认 decoder。
+- `FakeAdapter` can output only bounded `AgentObservation` facts or `Ignore`; `FakeProvider` can output only bounded raw snapshots/events;
+- `AdapterRegistry` rejects duplicate `ObserverId`s, and unknown `ObserverId`s never fall back to a default decoder;
+- `InstanceContract` caps per-instance support/authority, and `EvidenceClaim` cannot exceed it;
+- `SubjectNamespace` and `ObserverId` stay separate; the same native session merges across observers only when identity namespace and authority are provably identical;
+- Adapters cannot bypass `IdentityKeyer` to inject raw identities into the core model;
+- `AgentState` has no dependency on adapters, filesystem, IPC, or UI;
+- UI entry points accept only `AgentViewState`;
+- The production registry contains only the five explicitly approved real observers (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook`, and the `HERDR_ENV` + `HERDR_SOCKET_PATH`-gated `herdr/cli-snapshot` read-only snapshot provider), with no fake or default decoder.
 
-### C1：领域状态与 metadata
+### C1: Domain State and Metadata
 
-实现：
+Deliverables:
 
-- identity/HMAC；
-- SessionMetadata/WorkspaceMetadata filesystem store；
-- project_metadata 与 ObservationDispatcher；
-- any-event session upsert 与 monotonic merge；
-- bounded caps/retention model；
-- MetadataOnly → LiveObserved；
-- lifecycle/activity/freshness/turn/session 分离；
-- per-domain evidence candidates、tombstone、DecisionTrace 与 expiry arbitration。
+- Identity and HMAC keying;
+- Filesystem store for `SessionMetadata`/`WorkspaceMetadata`;
+- `project_metadata` and `ObservationDispatcher`;
+- Any-event session upsert and monotonic merge;
+- Bounded caps and retention model;
+- `MetadataOnly` → `LiveObserved` transition;
+- Separation of lifecycle, activity, freshness, turn, and session;
+- Per-domain evidence candidates, tombstones, `DecisionTrace`, and expiry arbitration.
 
-验收：
+Acceptance:
 
-- synthetic SessionStart、Prompt、Tool、Stop 和 SubagentStart 任一类 observation 都可独立建立 session；
-- Mid-session 不伪造 started_at；
-- accepted live path 不由 dispatcher 写 metadata；
-- unavailable/busy/incompatible path 降级更新 metadata；
-- 同 authority conflict 回退 Unknown/Partial，不按 observer 名称 last-write-wins；
-- concurrent/out-of-order merge、32-agent truncation、corruption/lock-timeout fail-open；
-- metadata privacy byte scan 通过。
+- Any synthetic observation class (`SessionStart`, `Prompt`, `Tool`, `Stop`, `SubagentStart`) can establish a session independently;
+- Mid-session discovery never fabricates `started_at`;
+- Accepted live deliveries do not write metadata from the dispatcher;
+- `Unavailable`/`Busy`/`Incompatible` paths fall back to updating metadata;
+- Equal-authority conflicts fall back to `Unknown`/`Partial` without last-write-wins by observer name;
+- Concurrent/out-of-order merges, 32-agent truncation, and corruption/lock-timeout fail-open behavior pass;
+- Metadata privacy byte scans pass.
 
-### C2：Live transport、provider runtime 与 Agents UI
+### C2: Live Transport, Provider Runtime, and Agents UI
 
-实现：
+Deliverables:
 
-- current-user-only IPC；
-- ObservationFrame、bounded queue 与 ACK；
-- provider discover/probe/snapshot/subscribe/reconcile；
-- AgentRuntime generation/epoch/backpressure/expiry/draining；
-- AgentState 与 App::poll_background 接入；
-- Agents list/detail。
+- Current-user-only IPC;
+- `ObservationFrame`, bounded queues, and ACKs;
+- Provider `discover`/`probe`/`snapshot`/`subscribe`/`reconcile`;
+- `AgentRuntime` generation, epoch, backpressure, expiry, and draining;
+- Wiring `AgentState` into `App::poll_background`;
+- Agents list and detail views.
 
-验收：
+Acceptance:
 
-- in-memory publisher/receiver 和 loopback IPC 都通过同一 contract suite；
-- synthetic observation 在 Lens 运行时进入 UI，Lens 不在时只写 metadata；
-- Busy/drop 变 LivePartial；
-- Complete snapshot 可以 tombstone 自身 scope 内缺失 evidence，Partial/Truncated 不删除；
-- Gap/Reset/epoch change 进入 Reconciling，完成 snapshot 后恢复 Current；
-- 无新 event 时 EvidenceExpired 仍驱动 Freshness/Activity 降级；
-- Explain 显示 winning observer、authority、provenance、expiry、gap/reconcile，且不含 raw payload；
-- workspace switch 拒绝旧 generation；
-- Lens crash 后 dispatcher 恢复 metadata 降级路径；
-- 全部测试不启动或修改任何真实 Code Agent。
+- In-memory publisher/receiver and loopback IPC both pass the same contract suite;
+- Synthetic observations flow into the UI when Lens is running and write only metadata when Lens is absent;
+- `Busy`/drops transition completeness to `LivePartial`;
+- `Complete` snapshots tombstone missing evidence within their declared scope, while `Partial`/`Truncated` snapshots never delete;
+- `Gap`/`Reset`/epoch changes enter `Reconciling` and return to `Current` after a fresh snapshot completes;
+- `EvidenceExpired` drives `Freshness`/`Activity` degradation even when no new events arrive;
+- `Explain` displays winning observer, authority, provenance, expiry, and gap/reconcile details without raw payloads;
+- Workspace switches reject stale generations;
+- After a Lens crash, the dispatcher restores the metadata fallback path;
+- No test launches or modifies any real Code Agent.
 
-C0–C2 完成后，`openai/codex-hook`、`anthropic/claude-code-hook`、`opencode/plugin` 与 `bytedance/traex-hook` 已分别作为独立 slice 注册；它们不改变 core 的 vendor-neutral contract。后续真实集成仍需要单独设计、权限确认和验证计划。建议验证顺序为：四个 adapter 的完整 turn/tool/subagent compatibility matrix → OpenCode read-only provider/snapshot vertical slice → Codex app-server read-only 补全 → 聚合型终端 read-only bridge（验证 observer/subject 分离与动态 authority）。OpenCode plugin-event slice 不冒充 provider snapshot，聚合型 bridge 也不是单 Agent adapter 的替代品。
+Following C0–C2, five explicitly approved real observers have been registered as independent slices without changing the core's vendor-neutral contract: the four hook/plugin adapters (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, and `bytedance/traex-hook`) plus the S1 read-only snapshot provider `herdr/cli-snapshot` (gated by `HERDR_ENV` + `HERDR_SOCKET_PATH`; see [Herdr Read-Only Observation Provider Design](./herdr-observation-provider.md)). Further real integrations still require standalone designs, permission approval, and verification plans. Recommended next verification order: complete turn/tool/subagent compatibility matrices for the four hook/plugin adapters → Herdr S2 differential event stream (`state_change_seq`) → OpenCode read-only provider/snapshot vertical slice → Codex app-server read-only enrichment. Neither the OpenCode plugin-event slice nor the Herdr S1 snapshot provider replaces single-agent native providers or adapters.
 
-### 历史增强方案：可选 durable event history
+### History Enhancement Plan: Optional Durable Event History
 
-如果需要离线 changes/artifacts、完整 replay 或跨重启 timeline，在历史增强方案中另行设计：
+If offline changes/artifacts, full replay, or cross-restart timelines are needed later, design them separately as a history enhancement plan covering:
 
-- Hook offline event spool；
-- Lens-online batch spool；
-- event checkpoint/snapshot；
-- sealed compression；
-- retention/quota/GC；
-- crash recovery；
-- durable multi-consumer history API。
+- Hook offline event spool;
+- Lens-online batch spool;
+- Event checkpoint/snapshot;
+- Sealed compression;
+- Retention, quotas, and GC;
+- Crash recovery;
+- Durable multi-consumer history API.
 
-历史增强方案必须另立协议与存储设计，不能把首期 Session Metadata 文件直接扩展为无界 event log。
+That history enhancement plan must define its own protocol and storage layout rather than turning the initial Session Metadata files into an unbounded event log.
 
-## 15. 测试矩阵
+## 15. Test Matrix
 
-项目级阻断门禁以 [Latte Lens 项目测试卡点设计](../testing/test-gates.md) 为准，其中 Files 和 Git Changes 的 production E2E 始终保留。本节列出 Agent 领域覆盖面；其分层归属、fake-only E2E harness、分阶段进入条件和测试卡模板以 [Code Agent 可观测性测试卡点设计](../testing/code-agent-observability-test-gates.md) 为准。C0–C2 不启动或修改任何真实 Code Agent。
+Project-wide blocking gates are governed by [Latte Lens Project Test Gates](../testing/test-gates.md), where production E2E coverage for Files and Git Changes is always retained. This section enumerates Agent-domain test coverage; tier ownership, the fake-only E2E harness, phased entry criteria, and test-card templates are governed by [Code Agent Observability Test Gates](../testing/code-agent-observability-test-gates.md). C0–C2 never launch or modify any real Code Agent.
 
-### 15.1 接口契约
+### 15.1 Interface Contracts
 
-- FakeAdapter、FakeProvider、InMemoryMetadataStore、FakePublisher 通过 contract tests。
-- AdapterRegistry 的 register/resolve、duplicate/unknown observer 行为确定。
-- InstanceRegistry 的 instance revision、epoch change、contract downgrade 行为确定。
-- AdapterError/IgnoreReason 无 raw payload 泄漏。
-- AgentObservation 不含 transport 或 source-specific 字段。
-- SubjectNamespace/ObserverId 分离；同 subject native ID 的可证明跨 observer 合并与不可证明不合并均有测试。
-- ObservationDispatcher 的 Accepted/fallback/no-session 路由表。
-- AgentState 和 project_metadata 在相同输入下产生 deterministic 结果。
-- 生产构建只注册显式批准的 `openai/codex-hook` adapter。
+- `FakeAdapter`, `FakeProvider`, `InMemoryMetadataStore`, and `FakePublisher` pass contract tests.
+- `AdapterRegistry` `register`/`resolve` and duplicate/unknown observer handling are deterministic.
+- `InstanceRegistry` revision updates, epoch changes, and contract downgrades are deterministic.
+- `AdapterError` and `IgnoreReason` leak zero raw payloads.
+- `AgentObservation` carries no transport or source-specific fields.
+- `SubjectNamespace`/`ObserverId` separation: both provable cross-observer merges and unprovable non-merges for the same subject native ID are tested.
+- `ObservationDispatcher` routing table for `Accepted`, fallback, and no-session outcomes.
+- `AgentState` and `project_metadata` produce deterministic outputs for identical inputs.
+- Production builds register only the five explicitly approved real observers (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook`, and the `HERDR_ENV` + `HERDR_SOCKET_PATH`-gated `herdr/cli-snapshot` read-only snapshot provider).
 
 ### 15.2 Metadata
 
-- 任意带稳定 SessionRef 的 synthetic observation 建立 session。
-- SessionStart confirmed 与 mid-session discovery。
-- first=min、last=max、Unknown 不覆盖 Known。
-- terminal 后 revival。
-- AgentKey merge、parent correction、32-agent/4-observer truncation。
-- 2 秒写入间隔、结构事件强制更新。
-- 2 ms lock timeout fail-open。
-- temp/replace crash、checksum corruption。
-- 4 KiB/256/4096 caps。
-- ended/non-terminal retention。
-- exact workspace 隔离、canonical alias 去重、不同父子目录不互相发现。
+- Any synthetic observation with a stable `SessionRef` creates a session.
+- `SessionStart` confirmation vs mid-session discovery.
+- `first = min`, `last = max`, and `Unknown` never overwriting `Known`.
+- Post-terminal revival.
+- `AgentKey` merge, parent correction, and 32-agent / 4-observer truncation.
+- 2-second write throttling and immediate structural-event writes.
+- 2 ms lock-timeout fail-open behavior.
+- Temp/replace crash safety and checksum corruption handling.
+- 4 KiB / 256 / 4096 capacity caps.
+- Ended and non-terminal retention windows.
+- Exact-workspace isolation, canonical alias deduplication, and no cross-discovery between parent and child directories.
 
 ### 15.3 IPC
 
-- test-only emitter 以真实子进程执行 exact command，覆盖 stdin/stdout/stderr/exit 与 5 ms 总预算。
-- endpoint absent。
-- partial/oversize frame、connect/ACK timeout、missing/malformed ACK。
-- Accepted/NotMember/Busy/VersionMismatch/Invalid。
-- queue 256 backpressure。
-- ACK 丢失与 metadata 降级写入保持幂等。
-- session identity report 先于 activity；EventId、receiver generation 和 sequence correlation 一致。
-- Lens draining/crash。
-- peer identity/ACL。
-- workspace membership。
-- A→B→A generation race。
+- Test-only emitter executed as a real subprocess with the exact CLI command, verifying stdin/stdout/stderr/exit status and the 5 ms total budget.
+- Absent endpoint.
+- Partial/oversized frames, connect/ACK timeouts, and missing/malformed ACKs.
+- `Accepted`/`NotMember`/`Busy`/`VersionMismatch`/`Invalid`.
+- Queue-256 backpressure.
+- Idempotency between lost ACKs and fallback metadata writes.
+- Session identity reported before activity; consistent `EventId`, receiver generation, and sequence correlation.
+- Lens draining and crash handling.
+- Peer identity and ACL checks.
+- Workspace membership checks.
+- `A → B → A` generation races.
 
-### 15.4 Provider 与 reconcile
+### 15.4 Provider and Reconciliation
 
-- subscribe-before-snapshot、watermark-then-subscribe 和 atomic handshake contract fixtures。
-- Complete/Partial/Truncated snapshot scope 与 tombstone。
-- provider snapshot 64 items/64 KiB per chunk、256 items/256 KiB aggregate caps、chunk ordering 和 cancellation。
-- reconnect/epoch change、Reset、Gap、sequence discontinuity、decode/version failure。
-- provider queue drop 必须触发 Reconciling，不能继续声明 Complete。
-- per-instance capability/authority upgrade 与 downgrade。
-- aggregate terminal-runtime fixture：presence、optional session identity、per-pane activity authority。
-- read-only method allowlist 拒绝 start/send/focus/resume/config mutation。
+- Contract fixtures for subscribe-before-snapshot, watermark-then-subscribe, and atomic handshakes.
+- `Complete`/`Partial`/`Truncated` snapshot scope and tombstones.
+- Provider snapshot limits (64 items / 64 KiB per chunk, 256 items / 256 KiB aggregate), chunk ordering, and cancellation.
+- Reconnect/epoch change, `Reset`, `Gap`, sequence discontinuity, and decode/version failures.
+- Provider queue drops must trigger `Reconciling` and never continue claiming `Complete`.
+- Per-instance capability/authority upgrades and downgrades.
+- Aggregated terminal-runtime fixtures: presence, optional session identity, and per-pane activity authority.
+- Read-only method allowlist rejecting `start`/`send`/`focus`/`resume`/config-mutation calls.
 
-### 15.5 Reducer/UI
+### 15.5 Reducer / UI
 
-- MetadataOnly 不显示 Working。
-- Live event 升级 LiveObserved。
-- Lifecycle、Activity、Freshness 独立；TTL 只使 Freshness Stale/Activity Unknown。
-- idle/stale/revival 与无新 event 的 expiry timer。
-- Stop turn-only。
-- unattributed Stop 不关闭 arbitrary turn。
-- 同 authority conflict 显示 Unknown/Partial 与 DecisionTrace。
-- known/live/visible/completeness/truncated。
-- per-observer observing_since/snapshot/reconcile/gap/drop coverage 聚合。
-- live changes/artifacts 在退出后不伪装可恢复。
-- dropped counter 显示 LivePartial。
+- `MetadataOnly` never displays `Working`.
+- Live events promote rows to `LiveObserved`.
+- `Lifecycle`, `Activity`, and `Freshness` remain independent; TTL only degrades `Freshness` to `Stale` and `Activity` to `Unknown`.
+- Idle/stale/revival transitions and expiry timers with no new events.
+- `Stop` affects turns only.
+- Unattributed `Stop` never closes an arbitrary turn.
+- Equal-authority conflicts render `Unknown`/`Partial` with a `DecisionTrace`.
+- `known`/`live`/`visible`/`completeness`/`truncated` counts and flags.
+- Per-observer aggregation of `observing_since`, snapshot, reconcile, gap, and drop coverage.
+- Live changes/artifacts do not pretend to survive Lens exit.
+- Dropped counters render `LivePartial`.
 
 ### 15.6 Privacy
 
-在 metadata、IPC/provider fixture、DecisionTrace、logs 中搜索 canary：
+Search metadata, IPC/provider fixtures, `DecisionTrace`, and logs for canary sentinels covering:
 
-- prompt；
-- response；
-- tool input/output；
-- command；
-- transcript；
-- source/diff；
-- raw cwd/native ID；
-- auth/env/token。
+- prompt;
+- response;
+- tool input/output;
+- command;
+- transcript;
+- source/diff;
+- raw `cwd` / native IDs;
+- auth/env/token.
 
-必须不存在。
+None may appear anywhere.
 
-### 15.7 平台
+### 15.7 Platforms
 
 | Target | Metadata | IPC | Provider contracts | Core contracts | Package |
 |---|---|---|---|---|---|
@@ -1943,119 +1958,119 @@ C0–C2 完成后，`openai/codex-hook`、`anthropic/claude-code-hook`、`openco
 | macOS arm64 | required | Unix required | required | required | required |
 | Windows x86_64 | required | named pipe required | required | required | required |
 
-每阶段运行 make ci；生产逻辑运行 make coverage；CLI/打包变化运行 make package-smoke。
+Run `make ci` at every phase, `make coverage` when production logic changes, and `make package-smoke` when CLI or packaging changes.
 
-### 15.8 E2E 证据与隔离
+### 15.8 E2E Evidence and Isolation
 
-- Hook process、loopback ingress、headless reducer/view 与 PTY presentation 分层验证；PTY 文本不作为 Hook receipt 证据。
-- 每个 runner 先通过 sandbox/recorder/watchdog/cleanup `--self-test`。
-- HOME、XDG、state/runtime root 和 workspace 全部隔离；真实用户 Lens/Agent 配置在前后保持相同 digest 或相同“不存在”状态。
-- 每次 CI 执行生成 bounded structured summary；失败额外保存 sanitized events、screen/terminal tail 和 cleanup receipt。
-- 未来真实 integration 只在隔离 HOME、本地 mock backend 和 first-party structured lifecycle surface 下运行 compatibility canary；不使用真实账号、token 或开发者日常配置。
+- Hook process, loopback ingress, headless reducer/view, and PTY presentation are verified in separate tiers; PTY screen text is never treated as proof of Hook receipt.
+- Every runner first passes `--self-test` for its sandbox, recorder, watchdog, and cleanup hooks.
+- `HOME`, XDG directories, state/runtime roots, and workspaces are fully isolated; real user Lens and Agent configs must retain identical digests (or identical "absent" state) before and after every run.
+- Every CI run emits a bounded structured summary; failures additionally capture sanitized events, screen/terminal tails, and cleanup receipts.
+- Real integration canaries run strictly under an isolated `HOME`, local mock backends, and first-party structured lifecycle surfaces — never with real accounts, tokens, or developer daily configs.
 
-## 16. 决策日志
+## 16. Decision Log
 
-1. Hook/plugin payload 和 provider snapshot/event 都必须通过 CodeAgentAdapter 规范化为 AgentObservation；Lens 不启动 Agent、不 attach，也不调用 provider 控制 API。
-2. SubjectNamespace 表示被观察产品，ObserverId 表示证据入口；两者不能折叠。
-3. Session identity 只有在 subject/authority/native identity 可证明一致时跨 observer 合并，pane/cwd/最近活动不参与猜测合并。
-4. SessionLifecycle、ActivityState、ObservationFreshness、Discovery 和 ObservationMode 分离；TTL 不生成终态。
-5. 首期方案只持久化 bounded Session Metadata，不持久化完整 AgentObservation、SnapshotEnvelope、EventEnvelope 或 DecisionTrace。
-6. Hook live event 走 local IPC；read-only provider 在 AgentRuntime 内执行 snapshot-first + event reconcile；两者只进入 bounded memory reducer。
-7. Lens 不在线或 Hook IPC 失败时，ObservationDispatcher 只更新 metadata；provider 在 Lens 不在线时不运行。
-8. SessionStart 是增强证据，不是创建 session 的唯一入口；任何包含稳定 SessionRef 的 Upsert 都可以创建 DiscoveredMidSession。
-9. MetadataOnly 不能证明 Working/Open，也不能提供 turn/change/artifact history。
-10. Provider 以 InstanceContract 声明 per-instance capability；单条 EvidenceClaim 只能降级，不能超过 contract authority。
-11. Complete snapshot 只在声明 scope 内 tombstone 该 observer 的缺失 evidence；Partial/Truncated 不删除。
-12. Gap、Reset、epoch change、provider queue drop 或 reconnect 强制 Reconciling；新 snapshot 前不声称 Current/Complete。
-13. Session/agent native ID 只以 install-scoped HMAC stable key 落盘。
-14. 每 session 一个覆盖写 metadata 文件，最大 4 KiB/32 agents/4 observers。
-15. 高频 activity 按两秒间隔合并写入；结构事件立即尝试更新。
-16. Metadata advisory、fail-open；不以 per-update fsync 阻塞 Agent。
-17. 每个 Lens 拥有独立 receiver lease；Hook 按 keyed workspace membership 对最多 16 个匹配 receiver fan-out。同一工作区多个 Code Agent 仍按 SessionKey/AgentKey 独立归并。
-18. Stop 只结束 turn；SessionEnd、failure terminal 与 lease evidence 单独处理。
-19. Changes/artifacts 仅 live memory，使用 Exact/Observed/Inferred，并记录 observer provenance。
-20. PreviewProvider 只处理安全 workspace file preview，不承载 Agent/provider live state。
-21. Durable spool、compression、checkpoint 和 history 纳入历史增强方案，不能让 metadata index 演变为无界日志。
-22. 当前生产 registry 注册五个显式批准的真实 observer：`openai/codex-hook`、`anthropic/claude-code-hook`、`opencode/plugin`、`bytedance/traex-hook`（本条补登）与 `herdr/cli-snapshot`（只读 snapshot provider，bootstrap 按 `HERDR_ENV` + `HERDR_SOCKET_PATH` 环境门控注册，见 [Herdr observation provider 设计](herdr-observation-provider.md)）；test fakes、默认 decoder 与其他 production adapter/provider 均不得进入。
+1. Both Hook/plugin payloads and provider snapshots/events must normalize through `CodeAgentAdapter` into `AgentObservation`; Lens never starts Agents, attaches to them, or calls provider control APIs.
+2. `SubjectNamespace` identifies the observed product and `ObserverId` identifies the evidence entry point; the two must never be collapsed.
+3. Session identity merges across observers only when subject, authority, and native identity are provably identical; pane, `cwd`, and recent activity never participate in speculative merges.
+4. `SessionLifecycle`, `ActivityState`, `ObservationFreshness`, `Discovery`, and `ObservationMode` are independent; TTL never synthesizes terminal states.
+5. The initial design persists only bounded Session Metadata, never full `AgentObservation`, `SnapshotEnvelope`, `EventEnvelope`, or `DecisionTrace` records.
+6. Live Hook events travel over local IPC; read-only providers run snapshot-first + event reconciliation inside `AgentRuntime`; both feed only the bounded in-memory reducer.
+7. When Lens is offline or Hook IPC fails, `ObservationDispatcher` updates only metadata; providers do not run when Lens is offline.
+8. `SessionStart` is strengthening evidence, not the sole entry point for session creation; any `Upsert` carrying a stable `SessionRef` may create a `DiscoveredMidSession` row.
+9. `MetadataOnly` cannot prove `Working`/`Open` and cannot supply turn, change, or artifact history.
+10. Providers declare per-instance capabilities via `InstanceContract`; individual `EvidenceClaim`s may only downgrade and never exceed contract authority.
+11. `Complete` snapshots tombstone missing evidence for that observer only within the declared scope; `Partial`/`Truncated` snapshots never delete.
+12. `Gap`, `Reset`, epoch changes, provider queue drops, or reconnects force `Reconciling`; `Current`/`Complete` must not be claimed before a fresh snapshot finishes.
+13. Native session and agent IDs are persisted only as install-scoped HMAC stable keys.
+14. One overwrite-in-place metadata file per session, capped at 4 KiB / 32 agents / 4 observers.
+15. High-frequency activity writes coalesce on a 2-second interval; structural events attempt immediate updates.
+16. Metadata is advisory and fail-open; per-update `fsync` is skipped so Agents are never blocked.
+17. Each Lens instance owns an independent receiver lease; Hooks fan out by keyed workspace membership to at most 16 matching receivers. Multiple Code Agents in the same workspace still isolate by `SessionKey`/`AgentKey`.
+18. `Stop` ends only turns; `SessionEnd`, failure terminals, and lease evidence are handled separately.
+19. Changes and artifacts live solely in memory with `Exact`/`Observed`/`Inferred` confidence and observer provenance.
+20. `PreviewProvider` handles only safe workspace file previews and never carries Agent or provider live state.
+21. Durable spooling, compression, checkpointing, and long-term history belong to the history enhancement plan; the metadata index must never turn into an unbounded log.
+22. The production registry currently registers five explicitly approved real observers: `openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook` (recorded retroactively in this entry), and `herdr/cli-snapshot` (read-only snapshot provider gated at bootstrap by `HERDR_ENV` + `HERDR_SOCKET_PATH`, see [Herdr Read-Only Observation Provider Design](./herdr-observation-provider.md)). Test fakes, default decoders, and any other unapproved production adapters or providers are excluded.
 
-## 17. 风险与开放问题
+## 17. Risks and Open Questions
 
-### 17.1 主要风险
+### 17.1 Key Risks
 
-- Metadata file stat/lock/replace 可能在高频或慢磁盘上抖动。
-- 两秒写入间隔可能让 Lens 启动时看到稍旧的 last_observed_at。
-- MetadataOnly 无法判断 idle session 是否仍运行。
-- Lens 在线但 queue 满时 live changes/artifacts 会丢失。
-- 多 Lens fan-out 共享五毫秒总预算；慢 receiver 可能只获得后续 metadata 摘要，不能恢复丢失的 live detail。
-- Synthetic contract tests 只能验证 core，不能证明任何真实 Code Agent 已兼容。
-- 未来 adapter/provider 可能无法提供稳定 session/agent/turn identity，必须通过 InstanceContract 保持 Partial 或 Unknown，并可能产生同一真实 session 的未合并 rows。
-- Provider 的 list 与 subscribe 可能没有 atomic cursor，错误握手会造成漏事件或错误 tombstone。
-- 动态 authority/contract 频繁变化可能引发状态抖动，需要 revision、expiry 与 reconcile 去抖。
-- Provider read-only allowlist 或 endpoint authentication 实现错误会扩大 Lens 权限边界。
-- Agent list bounded/truncated，不能声称完整 topology。
-- Workspace fingerprint 或 canonicalization 实现错误会造成精确目录误匹配或漏 session。
+- Metadata file `stat`/lock/replace operations may jitter under high frequency or slow disks.
+- The 2-second write throttle can expose a slightly stale `last_observed_at` when Lens starts.
+- `MetadataOnly` cannot tell whether an idle session is still running.
+- When Lens is online but its queue fills, live changes and artifacts may be dropped.
+- Multi-Lens fan-out shares the 5 ms total budget; slow receivers may receive only later metadata summaries and cannot recover dropped live details.
+- Synthetic contract tests validate only core behavior and do not prove compatibility with any real Code Agent.
+- Future adapters/providers may lack stable session, agent, or turn identities, forcing `InstanceContract` to stay `Partial`/`Unknown` and potentially yielding unmerged rows for the same real session.
+- A provider's `list` and `subscribe` endpoints may lack an atomic cursor; flawed handshakes can drop events or issue false tombstones.
+- Rapidly oscillating dynamic authority/contracts can cause state flapping without revision, expiry, and reconcile debouncing.
+- Bugs in a provider's read-only allowlist or endpoint authentication would widen Lens's privilege boundary.
+- Bounded/truncated agent lists cannot claim complete topology.
+- Bugs in workspace fingerprinting or canonicalization could cause false exact-directory matches or missed sessions.
 
-### 17.2 待验证参数
+### 17.2 Parameters to Validate
 
-- 2 ms lock、2 ms connect、5 ms total ACK 是否适配五平台？
-- Session metadata 使用哪种紧凑编码？
-- Metadata atomic replace 不做每次 fsync 的实际 crash 行为如何？
-- Windows named pipe peer identity/ACL 使用什么 API？
-- receiver 数量超过 16、单个 receiver 长期 Busy 或 lease heartbeat 抖动时，UI 如何进一步解释 partial fan-out？
-- Stale TTL 如何按 observer/activity/evidence 类型标定？
-- 是否需要把 first-event metadata create 从 ACK 前移到 ACK 后？
-- Provider connect/read/reconcile deadline、snapshot 256 items/256 KiB 起点是否适配真实聚合型终端 runtime/OpenCode/Codex？
-- 无 atomic snapshot+cursor 的 provider 使用多长周期 reconcile？
-- 聚合型终端 runtime 的 screen-derived 与 full-lifecycle-hook-derived activity 在 InstanceContract 中如何安全表达动态 authority？
+- Are 2 ms lock, 2 ms connect, and 5 ms total ACK deadlines viable across all five platforms?
+- Which compact encoding is best for session metadata?
+- What is the actual crash behavior of atomic metadata replacement without per-update `fsync`?
+- Which APIs should verify peer identity and ACLs on Windows named pipes?
+- How should the UI further explain partial fan-out when receiver counts exceed 16, a receiver remains `Busy`, or lease heartbeats jitter?
+- How should stale TTLs be calibrated across observer, activity, and evidence types?
+- Should first-event metadata creation move from before ACK to after ACK?
+- Are provider connect/read/reconcile deadlines and the 256-item / 256 KiB snapshot baseline appropriate for real aggregated terminal runtimes, OpenCode, and Codex?
+- What periodic reconcile interval should providers without atomic snapshot+cursor handshakes use?
+- How should dynamic authority between screen-derived and full-lifecycle-hook-derived activity in aggregated terminal runtimes be safely expressed in `InstanceContract`?
 
-### 17.3 未覆盖的验证项
+### 17.3 Unverified Claims
 
-以下结论尚无验证证据，不能作为 core 的当前能力声明：
+The following claims lack verification evidence and must not be stated as current core capabilities:
 
-- 除当前 Codex、Claude Code、OpenCode 三个已验证 slice 外，其他真实 Code Agent 已通过 CodeAgentAdapter 接入。
-- 聚合型终端 runtime/OpenCode/Codex 任一真实 ObservationProvider 已通过 snapshot/event contract。
-- 任何真实 Agent 的 event 都有 SessionRef。
-- MetadataOnly 能证明 session 进程仍在。
-- Live subagent/change/artifact 覆盖完整。
-- 五平台 timeout/atomic replace/ACL 性能。
-- 五平台下 16 个 live Lens 同时 fan-out 的时延分布；当前已有 receiver cap、membership 过滤、双 Lens Unix fan-out 和 Windows named-pipe loopback 的 synthetic contract tests。
-- Durable history 的必要性和实现。
+- That any real Code Agent beyond the five currently registered observers (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook`, and the S1 `herdr/cli-snapshot` read-only snapshot provider) is integrated through `CodeAgentAdapter`.
+- That any real `ObservationProvider` beyond Herdr S1's snapshot-only provider (`herdr/cli-snapshot`, where `next_event()` returns `Idle`) — such as Herdr S2 differential events, an OpenCode read-only provider, or a Codex app-server provider — has passed the full snapshot + event-stream contract.
+- That every real Agent event carries a `SessionRef`.
+- That `MetadataOnly` proves a session process is still alive.
+- That live subagent, change, or artifact coverage is complete.
+- Five-platform performance of timeouts, atomic replacement, and ACL enforcement.
+- Latency distribution of simultaneous 16-Lens live fan-out across all five platforms; current tests cover receiver caps, membership filtering, dual-Lens Unix fan-out, and Windows named-pipe loopback via synthetic contract tests.
+- The necessity and design of durable event history.
 
-## 18. Core 里程碑完成标准
+## 18. Core Milestone Completion Criteria
 
-以下全部满足，core 里程碑才能认定完成：
+The core milestone is complete only when every item below holds:
 
-- CodeAgentAdapter、ObservationProvider、IdentityKeyer、SessionMetadataStore、LiveObservationPublisher 和 LiveObservationReceiver 具有 fake contract tests。
-- AdapterRegistry 以 ObserverId 显式注册，拒绝 duplicate/unknown observer，不使用 observer/subject enum 或默认 decoder。
-- SubjectNamespace 与 ObserverId 分离；可证明的跨 observer identity merge 和不可证明的不合并都有 deterministic tests。
-- AgentObservation 不含 raw payload、observer-specific enum 或 transport 字段；缺少 SessionRef 时不猜测绑定。
-- SnapshotEnvelope/EventEnvelope、epoch/sequence/watermark、Complete/Partial/Truncated、tombstone、Reset/Gap/reconcile 具有 deterministic tests。
-- InstanceContract 是 per-instance/revision，EvidenceClaim 不能越权；contract downgrade 会重新仲裁。
-- SessionMetadata、WorkspaceMetadata 的编码形状、4 KiB/32-agent/4-observer bounds、HMAC identity、checksum、merge、truncation、retention 有 deterministic tests。
-- ObservationDispatcher 的 Accepted 路径不写 metadata；Unavailable/Busy/Incompatible/timeout 路径有界降级更新 metadata。
-- AgentState 是无 I/O 的 deterministic reducer；App::poll_background 拒绝旧 generation/epoch。
-- AgentRuntime 的 bounded expiry scheduler 在无新 event 时仍能驱动 evidence 过期。
-- MetadataOnly、LiveObserved、Discovery、Lifecycle、Activity、Freshness、Coverage 在 reducer/UI 中互相独立。
-- MetadataOnly 不显示 Working/Open；session count 显示 known/live/visible/completeness。
-- Equal-authority conflict 回退 Unknown/Partial，并产生不含 raw data 的 DecisionTrace。
-- Stop 不结束 session；无 TurnKey terminal evidence 不关闭 arbitrary turn。
-- Live changes/artifacts 不落盘，attribution 不把 Workspace/Inferred 冒充 Session/Exact。
-- IPC 在五 target 通过 ACL、peer、version、membership、timeout、backpressure、draining/crash 和 generation race。
-- Provider path 在五 target 通过 cancellation、read-only allowlist、byte/item cap、Gap/reconnect 和 snapshot reconcile contract；平台不支持的真实 provider 显式 Unsupported。
-- State root 统一为 LATTE_LENS_STATE_DIR → LATTE_HOME/lens/state → user-home/.latte/lens/state，no-follow/reparse/network-share tests 通过。
-- Privacy byte scan 证明 metadata、IPC fixture 和日志没有 prompt/tool body/transcript/raw ID/token。
-- Synthetic envelopes 覆盖 mid-session discovery、turn/tool/subagent、change/artifact、stale/revival、tombstone、Gap 和 LivePartial。
-- 生产 registry 只包含五个显式批准的真实 observer（四个 hook adapter 与 Herdr 只读 snapshot provider），CLI 不暴露 synthetic observer，默认构建不包含测试 harness。
-- make ci、make coverage 通过；CLI/打包变化时 make package-smoke 通过。
-- 接口依赖方向、可靠性、隐私和五平台边界的验证项全部通过，且没有未解决的阻塞项。
+- `CodeAgentAdapter`, `ObservationProvider`, `IdentityKeyer`, `SessionMetadataStore`, `LiveObservationPublisher`, and `LiveObservationReceiver` all have fake contract tests.
+- `AdapterRegistry` registers explicitly by `ObserverId`, rejects duplicate/unknown observers, and uses neither observer/subject enums nor a default decoder.
+- `SubjectNamespace` and `ObserverId` are separate; both provable cross-observer merges and unprovable non-merges have deterministic tests.
+- `AgentObservation` carries no raw payloads, observer-specific enums, or transport fields, and never guesses bindings without `SessionRef`.
+- `SnapshotEnvelope`/`EventEnvelope`, epoch/sequence/watermark, `Complete`/`Partial`/`Truncated`, tombstones, and `Reset`/`Gap`/reconcile have deterministic tests.
+- `InstanceContract` is per-instance and revisioned; `EvidenceClaim` cannot exceed contract ceilings, and contract downgrades trigger re-arbitration.
+- `SessionMetadata` and `WorkspaceMetadata` encoding shape, 4 KiB / 32-agent / 4-observer bounds, HMAC identity, checksums, merge, truncation, and retention have deterministic tests.
+- `ObservationDispatcher`'s `Accepted` path skips metadata writes; `Unavailable`/`Busy`/`Incompatible`/timeout paths fall back to bounded metadata updates.
+- `AgentState` is an I/O-free deterministic reducer; `App::poll_background` rejects stale generations and epochs.
+- `AgentRuntime`'s bounded expiry scheduler drives evidence expiry even with zero new events.
+- `MetadataOnly`, `LiveObserved`, `Discovery`, `Lifecycle`, `Activity`, `Freshness`, and `Coverage` remain independent across reducer and UI.
+- `MetadataOnly` never displays `Working`/`Open`; session counts expose `known`/`live`/`visible`/`completeness`.
+- Equal-authority conflicts fall back to `Unknown`/`Partial` and emit a `DecisionTrace` free of raw data.
+- `Stop` never ends a session; terminal evidence without a `TurnKey` never closes an arbitrary turn.
+- Live changes and artifacts are never persisted, and attribution never misrepresents `Workspace`/`Inferred` as `Session`/`Exact`.
+- IPC passes ACL, peer identity, version, membership, timeout, backpressure, draining/crash, and generation-race checks across all five targets.
+- The provider path passes cancellation, read-only allowlist, byte/item caps, `Gap`/reconnect, and snapshot reconcile contracts across all five targets; unsupported real providers on a platform explicitly report `Unsupported`.
+- Unified state root (`LATTE_LENS_STATE_DIR` → `LATTE_HOME/lens/state` → `<user-home>/.latte/lens/state`) and no-follow/reparse/network-share tests pass.
+- Privacy byte scans prove metadata, IPC fixtures, and logs contain no prompts, tool bodies, transcripts, raw IDs, or tokens.
+- Synthetic envelopes cover mid-session discovery, turn/tool/subagent, change/artifact, stale/revival, tombstones, `Gap`, and `LivePartial`.
+- The production registry contains only the five explicitly approved real observers (`openai/codex-hook`, `anthropic/claude-code-hook`, `opencode/plugin`, `bytedance/traex-hook`, and the `HERDR_ENV` + `HERDR_SOCKET_PATH`-gated `herdr/cli-snapshot` read-only snapshot provider); the CLI exposes no synthetic observers, and default builds exclude the test harness.
+- `make ci` and `make coverage` pass; `make package-smoke` passes when CLI or packaging changes.
+- All interface dependency-direction, reliability, privacy, and five-platform checks pass with no unresolved blockers.
 
-## 19. 主要资料
+## 19. References
 
 - [Codex Hooks](https://learn.chatgpt.com/docs/hooks)
 - [Claude Code Hooks](https://code.claude.com/docs/en/hooks)
-- [OpenCode Plugins](https://opencode.ai/docs/zh-cn/plugins/)
-- [TraeX Hooks 使用手册](https://bytedance.larkoffice.com/wiki/VPDVwJZxgiDcU1kkUsxc1Iq3n4b)
-- [Latte Lens runtime](/Users/bytedance/projects/latte-co/latte-lens/src/runtime.rs)
-- [Latte Lens App reducer seam](/Users/bytedance/projects/latte-co/latte-lens/src/app.rs:2642)
-- [Latte Lens nested repositories](/Users/bytedance/projects/latte-co/latte-lens/src/repo_graph.rs:19)
-- [Latte Lens Preview Provider 安全边界](./preview-providers.md)
+- [OpenCode Plugins](https://opencode.ai/docs/plugins/)
+- TraeX Hooks internal specification (see [TraeX Hooks Integration](../integrations/traex-hooks.md) for the implemented contract)
+- [Latte Lens runtime](../../src/runtime.rs)
+- [Latte Lens App reducer seam](../../src/app.rs)
+- [Latte Lens nested repositories](../../src/repo_graph.rs)
+- [Latte Lens Preview Provider Safety Boundary](./preview-providers.md)
