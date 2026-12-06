@@ -1357,7 +1357,7 @@ fn panic_message(payload: &(dyn Any + Send)) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Cursor, path::Path, process::Command};
+    use std::{fs, path::Path, process::Command};
 
     use super::*;
 
@@ -1531,8 +1531,11 @@ mod tests {
         assert!(!result.unwrap_err().to_string().contains("unsafe"));
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn external_open_requires_confirmation_for_an_unknown_suffix() {
+        use std::io::Cursor;
+
         let directory = tempfile::tempdir().unwrap();
         let image = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_pixel(
             1,

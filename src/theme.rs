@@ -1349,6 +1349,7 @@ mod tests {
         install(Theme::from_parts(ColorMode::Ansi16, Flavor::Latte));
         assert_eq!(Theme::current().mode, current.mode);
 
+        let _environment = crate::navigation::lock_navigation_environment();
         let (detected_mode, _detected_flavor) = detect();
         let detected = detected_theme(Flavor::Mocha);
         assert_eq!(detected.mode, detected_mode);

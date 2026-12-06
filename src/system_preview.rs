@@ -492,7 +492,7 @@ fn detect_ooxml(file: SafeFile) -> Result<Option<PassiveType>> {
 
 #[cfg(not(feature = "rich-media"))]
 fn detect_ooxml(_file: SafeFile) -> Result<Option<PassiveType>> {
-    Ok(None)
+    bail!("OOXML inspection requires the `rich-media` feature")
 }
 
 #[cfg(feature = "rich-media")]
@@ -769,11 +769,7 @@ fn outcome_from_status(name: &str, status: ExitStatus) -> PlatformOpenOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        io::{Cursor, Write},
-        path::Path,
-    };
+    use std::{fs, path::Path};
 
     use super::*;
 
@@ -785,7 +781,9 @@ mod tests {
         classify_file(&path, Some(&root), false)
     }
 
+    #[cfg(feature = "rich-media")]
     fn ooxml_fixture(content_types: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
         use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -960,6 +958,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn ooxml_content_type_must_match_the_passive_suffix() {
         let bytes = ooxml_fixture(
@@ -974,6 +973,7 @@ mod tests {
         assert!(mismatch.to_string().contains("extension claims docx"));
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn ooxml_parser_ignores_comment_text_but_blocks_real_macro_content_types() {
         let commented = ooxml_fixture(

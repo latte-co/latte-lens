@@ -68,10 +68,15 @@ pub struct GitStatusEntry {
     pub submodule: SubmoduleStatus,
 }
 
+/// Aggregated line-count statistics for a single changed path.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct DiffStat {
+pub struct DiffStat {
+    /// Number of added lines reported by `git diff --numstat` or bounded
+    /// untracked-file inspection.
     pub added: usize,
+    /// Number of deleted lines reported by `git diff --numstat`.
     pub deleted: usize,
+    /// `true` when Git or binary probing classified the file as binary.
     pub binary: bool,
 }
 
@@ -242,16 +247,48 @@ impl GitRepo {
         Ok(parse_porcelain_v2_snapshots(&output.stdout))
     }
 
+    /// Computes batched line-count statistics for `entries` using at most two
+    /// `git diff --numstat -z` invocations (staged and working tree) plus
+    /// bounded inspection for untracked files.
+    ///
+    /// Paths whose statistics are unavailable (for example oversized untracked
+    /// files or non-regular entries) are omitted from the returned map.
+    pub fn diff_stats(&self, entries: &[GitStatusEntry]) -> HashMap<PathBuf, DiffStat> {
+        self.compute_diff_stats(entries.iter())
+    }
+
     pub(crate) fn change_details(
         &self,
         snapshots: &[GitStatusSnapshot],
     ) -> HashMap<PathBuf, ChangeDetails> {
-        let needs_staged = snapshots
+        let mut stats = self.compute_diff_stats(snapshots.iter().map(|snapshot| &snapshot.entry));
+        snapshots
             .iter()
-            .any(|snapshot| snapshot.entry.status.has_staged_change());
-        let needs_worktree = snapshots
-            .iter()
-            .any(|snapshot| snapshot.entry.status.has_worktree_change());
+            .map(|snapshot| {
+                let entry = &snapshot.entry;
+                let details = ChangeDetails {
+                    version: ChangeVersion {
+                        git_state: snapshot.state.clone(),
+                        original_path: entry.original_path.clone(),
+                        worktree: self.worktree_stamp(entry),
+                    },
+                    diff_stat: stats.remove(&entry.path),
+                };
+                (entry.path.clone(), details)
+            })
+            .collect()
+    }
+
+    fn compute_diff_stats<'a>(
+        &self,
+        entries: impl Iterator<Item = &'a GitStatusEntry> + Clone,
+    ) -> HashMap<PathBuf, DiffStat> {
+        let needs_staged = entries
+            .clone()
+            .any(|entry| entry.status.has_staged_change());
+        let needs_worktree = entries
+            .clone()
+            .any(|entry| entry.status.has_worktree_change());
         let staged = needs_staged
             .then(|| self.read_numstat(true))
             .and_then(Result::ok)
@@ -261,10 +298,8 @@ impl GitRepo {
             .and_then(Result::ok)
             .unwrap_or_default();
 
-        snapshots
-            .iter()
-            .map(|snapshot| {
-                let entry = &snapshot.entry;
+        entries
+            .filter_map(|entry| {
                 let mut diff_stat = None;
                 if entry.status.is_untracked() {
                     diff_stat = self.untracked_diff_stat(&entry.path).ok().flatten();
@@ -280,15 +315,7 @@ impl GitRepo {
                         merge_optional_stat(&mut diff_stat, stat);
                     }
                 }
-                let details = ChangeDetails {
-                    version: ChangeVersion {
-                        git_state: snapshot.state.clone(),
-                        original_path: entry.original_path.clone(),
-                        worktree: self.worktree_stamp(entry),
-                    },
-                    diff_stat,
-                };
-                (entry.path.clone(), details)
+                diff_stat.map(|stat| (entry.path.clone(), stat))
             })
             .collect()
     }

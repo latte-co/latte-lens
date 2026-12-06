@@ -36,8 +36,9 @@ fmt: ## Format Rust sources
 fmt-check: ## Check Rust formatting without changing files
 	$(CARGO) fmt --all --check
 
-check: ## Type-check the default feature set without compiling tests or benches
+check: ## Type-check default and --no-default-features configurations
 	$(CARGO) check --locked
+	$(CARGO) check --all-targets --no-default-features --locked
 
 lint: ## Run Clippy with warnings denied
 	$(CARGO) clippy --all-targets --all-features --locked -- -D warnings

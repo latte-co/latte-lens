@@ -177,10 +177,15 @@ Provider 首先从安全句柄读取最多 1 KiB probe：
 所有解析依赖关闭不需要的默认 feature，保持 MSRV 1.88 和跨平台路径：
 
 ```toml
-image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-lopdf = { version = "0.44.0", default-features = false }
-quick-xml = "0.41.0"
-zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+[features]
+default = ["rich-media"]
+rich-media = ["dep:image", "dep:lopdf", "dep:quick-xml", "dep:zip"]
+
+[dependencies]
+image = { version = "0.25.10", optional = true, default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+lopdf = { version = "0.44.0", optional = true, default-features = false }
+quick-xml = { version = "0.41.0", optional = true }
+zip = { version = "=8.6.0", optional = true, default-features = false, features = ["deflate-flate2-zlib-rs"] }
 ```
 
 选择依据：
