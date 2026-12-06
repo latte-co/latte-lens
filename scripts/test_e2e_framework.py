@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import pty
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -22,12 +25,21 @@ from e2e.fixtures import (  # noqa: E402
     Sandbox,
     init_repository,
 )
-from e2e.runner import hard_deadline  # noqa: E402
+from e2e.runner import SCHEMA_VERSION, hard_deadline, run_case  # noqa: E402
+from e2e.scenarios import ScenarioCase  # noqa: E402
 from e2e.terminal import (  # noqa: E402
+    DEFAULT_STYLE,
     E2EAssertionError,
     MAX_EVIDENCE_BYTES,
+    CellStyle,
     PtySession,
     TerminalScreen,
+)
+from e2e.visual import (  # noqa: E402
+    THEME_PRESETS,
+    format_asciicast_v2,
+    render_screen_html,
+    render_screen_svg,
 )
 
 
@@ -46,11 +58,146 @@ class TerminalScreenTests(unittest.TestCase):
         self.assertEqual(screen.find("row"), (1, 1))
         self.assertIn(5, screen.vertical_rule_columns())
 
-    def test_alternate_screen_resets_prior_cells(self) -> None:
+    def test_alternate_screen_resets_prior_cells_and_restores_on_leave(self) -> None:
         screen = TerminalScreen(columns=10, rows=3)
         screen.feed(b"stale\x1b[?1049hclean")
         self.assertNotIn("stale", screen.text())
         self.assertIn("clean", screen.text())
+        self.assertIn(1049, screen.modes.active_private)
+
+        screen.feed(b"\x1b[?1049l")
+        self.assertNotIn(1049, screen.modes.active_private)
+        self.assertIn("stale", screen.text())
+        self.assertIsNotNone(screen.last_alt_screen)
+        assert screen.last_alt_screen is not None
+        self.assertIn("clean", screen.last_alt_screen.text())
+
+    def test_sgr_truecolor_256_ansi16_colon_and_modifiers(self) -> None:
+        screen = TerminalScreen(columns=40, rows=4)
+        screen.feed(
+            b"\x1b[1;3;4;38;2;200;168;130mOat\x1b[0m "
+            b"\x1b[2;7;9;38;5;110;48;5;236mTag\x1b[22;27;29;39;49m "
+            b"\x1b[38:2::17:34:51;48:2:1:2:3mIso\x1b[0m "
+            b"\x1b[31;102mA16\x1b[0m"
+        )
+        oat = screen.find_styled("Oat")
+        self.assertIsNotNone(oat)
+        assert oat is not None
+        self.assertEqual(
+            oat[2][0],
+            CellStyle(fg=("rgb", 200, 168, 130), bold=True, italic=True, underline=True),
+        )
+
+        tag = screen.find_styled("Tag")
+        self.assertIsNotNone(tag)
+        assert tag is not None
+        self.assertEqual(
+            tag[2][0],
+            CellStyle(
+                fg=("ansi256", 110),
+                bg=("ansi256", 236),
+                dim=True,
+                reverse=True,
+                strike=True,
+            ),
+        )
+
+        iso = screen.find_styled("Iso")
+        self.assertIsNotNone(iso)
+        assert iso is not None
+        self.assertEqual(
+            iso[2][0],
+            CellStyle(fg=("rgb", 17, 34, 51), bg=("rgb", 1, 2, 3)),
+        )
+
+        a16 = screen.find_styled("A16")
+        self.assertIsNotNone(a16)
+        assert a16 is not None
+        self.assertEqual(
+            a16[2][0],
+            CellStyle(fg=("ansi16", 1), bg=("ansi16", 10)),
+        )
+
+    def test_osc_st_and_dcs_sequences_do_not_corrupt_screen(self) -> None:
+        screen = TerminalScreen(columns=20, rows=2)
+        screen.feed(b"\x1b]0;window title\x1b\\OK\x1bP+q544e\x1b\\!")
+        self.assertEqual(screen.text().splitlines()[0], "OK!")
+
+    def test_foreground_only_canvas_assertion_and_image_pixel_exception(self) -> None:
+        screen = TerminalScreen(columns=12, rows=3)
+        screen.feed(b"\x1b[38;2;212;212;212mClean text\x1b[0m")
+        screen.assert_no_canvas_background()
+
+        screen.feed(b"\x1b[2;1H\x1b[38;2;255;0;0;48;2;0;0;255m\xe2\x96\x80\x1b[0m")
+        with self.assertRaises(E2EAssertionError) as strict_error:
+            screen.assert_no_canvas_background()
+        self.assertEqual(strict_error.exception.kind, "terminal_style")
+
+        # Allowing half-block image pixels succeeds while still catching canvas fills.
+        screen.assert_no_canvas_background(
+            allowed_bg_predicate=lambda _c, _r, ch, _s: ch == "▀"
+        )
+
+        screen.feed(b"\x1b[48;2;12;10;9m\x1b[2J")
+        with self.assertRaises(E2EAssertionError) as canvas_error:
+            screen.assert_no_canvas_background(
+                allowed_bg_predicate=lambda _c, _r, ch, _s: ch == "▀",
+                max_background_ratio=0.15,
+            )
+        self.assertEqual(canvas_error.exception.kind, "terminal_style")
+
+    def test_terminal_modes_ledger_persists_across_resize_and_detects_leaks(self) -> None:
+        screen = TerminalScreen(columns=80, rows=24)
+        screen.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[>1u")
+        screen.resize(100, 30)
+        self.assertFalse(screen.modes.is_restored())
+        self.assertEqual(screen.modes.leaked_private_modes(), [1000, 1006, 1049, 2004])
+        self.assertEqual(screen.modes.kitty_depth, 1)
+
+        screen.feed(b"\x1b[<u\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?1049l")
+        self.assertTrue(screen.modes.is_restored())
+        self.assertEqual(screen.modes.summary()["kitty_keyboard_depth"], 0)
+
+
+class VisualExporterTests(unittest.TestCase):
+    def test_svg_html_and_asciicast_exports_are_well_formed(self) -> None:
+        screen = TerminalScreen(columns=24, rows=4)
+        screen.feed(
+            b"\x1b[1;38;2;200;168;130mLATTE LENS\x1b[0m \xe7\x95\x8c\n"
+            b"\x1b[7;3;4;9mReversed\x1b[0m \x1b[2mMuted\x1b[0m"
+        )
+        for preset in THEME_PRESETS:
+            svg = render_screen_svg(screen, preset=preset, title="smoke")
+            root = ET.fromstring(svg)
+            self.assertTrue(root.tag.endswith("svg"))
+            self.assertIn("#c8a882", svg)
+            self.assertIn("LATTE LENS", svg)
+            self.assertIn('font-weight="700"', svg)
+            self.assertIn('font-style="italic"', svg)
+            self.assertIn('text-decoration="underline line-through"', svg)
+
+        rendered_html = render_screen_html(screen, preset="latte-tui", title="smoke")
+        self.assertIn("#181818", rendered_html)
+        self.assertIn("LATTE LENS", rendered_html)
+
+        cast = format_asciicast_v2(
+            24,
+            4,
+            [(0.01, "o", "hello"), (0.25, "r", "80x24")],
+            preset="continue-dark",
+            title="demo",
+            timestamp=1_700_000_000,
+        )
+        lines = cast.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        header = json.loads(lines[0])
+        self.assertEqual(header["version"], 2)
+        self.assertEqual(header["width"], 24)
+        self.assertEqual(header["height"], 4)
+        self.assertEqual(header["theme"]["bg"], "#161514")
+        self.assertEqual(len(header["theme"]["palette"].split(":")), 16)
+        self.assertEqual(json.loads(lines[1]), [0.01, "o", "hello"])
+        self.assertEqual(json.loads(lines[2]), [0.25, "r", "80x24"])
 
 
 class SandboxTests(unittest.TestCase):
@@ -204,6 +351,114 @@ class ProcessEvidenceTests(unittest.TestCase):
         self.assertTrue(receipt["process_exited"])
         self.assertTrue(receipt["pty_closed"])
         self.assertTrue(receipt["forced_termination"])
+        self.assertTrue(receipt["process_group_reaped"])
+
+    def test_close_terminates_entire_process_group_including_descendant(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="latte-lens-pgid-test-") as tmp:
+            pid_file = Path(tmp) / "descendant.pid"
+            script = (
+                "import pathlib, subprocess, sys, time\n"
+                "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                f"pathlib.Path({str(pid_file)!r}).write_text(str(child.pid), encoding='utf-8')\n"
+                "print('spawned', flush=True)\n"
+                "time.sleep(60)\n"
+            )
+            master_fd, slave_fd = pty.openpty()
+            process = subprocess.Popen(
+                [sys.executable, "-c", script],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=slave_fd,
+                close_fds=True,
+                start_new_session=True,
+            )
+            os.close(slave_fd)
+            session = PtySession(process, master_fd, TerminalScreen(80, 24))
+            try:
+                session.wait_raw((b"spawned",), "descendant spawned")
+                descendant_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            finally:
+                session.close()
+            receipt = session.cleanup_receipt()
+            self.assertTrue(receipt["process_exited"])
+            self.assertTrue(receipt["process_group_reaped"])
+            with self.assertRaises(ProcessLookupError):
+                os.kill(descendant_pid, 0)
+
+    def test_leaked_terminal_mode_fails_clean_exit(self) -> None:
+        sandbox = Sandbox("leaked-mode-self-test")
+        helper = sandbox.root / "leak-helper.py"
+        helper.write_text(
+            "#!/usr/bin/env python3\n"
+            "import os, sys, tty\n"
+            "tty.setraw(sys.stdin.fileno())\n"
+            "sys.stdout.write('\\x1b[?1049h\\x1b[?1000h\\x1b[?2004hready')\n"
+            "sys.stdout.flush()\n"
+            "os.read(sys.stdin.fileno(), 2)\n"
+            # Intentionally forget to disable ?2004 before exiting.
+            "sys.stdout.write('\\x1b[?1000l\\x1b[?1049l')\n"
+            "sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        helper.chmod(0o755)
+        session = PtySession.launch(
+            helper, sandbox.repository, sandbox.environment(), columns=80, rows=24
+        )
+        try:
+            session.wait_screen(("ready",), "fake helper ready")
+            with self.assertRaises(E2EAssertionError) as captured:
+                session.quit_cleanly(timeout=3.0)
+            self.assertEqual(captured.exception.kind, "terminal_cleanup")
+            self.assertIn("?2004", str(captured.exception))
+        finally:
+            session.close()
+            sandbox.cleanup()
+
+    def test_failed_case_writes_failure_svg_and_v2_evidence(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="latte-lens-failure-svg-") as tmp:
+            tmp_dir = Path(tmp)
+            artifacts = tmp_dir / "artifacts"
+            cast_dir = tmp_dir / "casts"
+            helper = tmp_dir / "failing-helper.py"
+            helper.write_text(
+                "#!/usr/bin/env python3\n"
+                "import sys, time\n"
+                "sys.stdout.write('\\x1b[?1049h\\x1b[38;2;200;168;130mVISIBLE_STATE\\x1b[0m')\n"
+                "sys.stdout.flush()\n"
+                "time.sleep(30)\n",
+                encoding="utf-8",
+            )
+            helper.chmod(0o755)
+
+            case = ScenarioCase(
+                id="synthetic-failure",
+                group="self-test",
+                fixture=lambda _repo, _env: None,
+                journey=lambda ctx: (
+                    ctx.session.wait_screen(("VISIBLE_STATE",), "visible before fail"),
+                    ctx.session.wait_screen(("NEVER_THERE",), "forced failure", timeout=0.05),
+                ),
+            )
+            result, cleanup = run_case(
+                case,
+                helper,
+                "osc52",
+                artifacts,
+                budget_seconds=5.0,
+                record_cast_dir=cast_dir,
+            )
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["failure_kind"], "screen_convergence")
+            self.assertEqual(cleanup["schema_version"], SCHEMA_VERSION)
+            failure_svg = artifacts / "synthetic-failure-failure.svg"
+            self.assertTrue(failure_svg.is_file())
+            svg_text = failure_svg.read_text(encoding="utf-8")
+            ET.fromstring(svg_text)
+            self.assertIn("VISIBLE_STATE", svg_text)
+            self.assertIn("#c8a882", svg_text)
+            cast_file = cast_dir / "synthetic-failure.cast"
+            self.assertTrue(cast_file.is_file())
+            self.assertIn("VISIBLE_STATE", cast_file.read_text(encoding="utf-8"))
 
     def test_hard_deadline_interrupts_code_outside_terminal_waits(self) -> None:
         started = time.monotonic()

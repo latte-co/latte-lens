@@ -8,7 +8,7 @@ cargo_command=${CARGO:-cargo}
 python_command=${PYTHON:-python3}
 binary=${BINARY:-latte-lens}
 minimum=${E2E_COVERAGE_MIN:-85}
-ignore_regex=${E2E_COVERAGE_IGNORE_REGEX:-'(/agent/|/bin/agent_observability_harness\.rs$|/(clipboard|content_safety|diff|git|preview|repo_graph|runtime|search|text_layout|tree)\.rs$)'}
+ignore_regex=${E2E_COVERAGE_IGNORE_REGEX:-'(/crates/latte-term-test/|/agent/|/bin/agent_observability_harness\.rs$|/(clipboard|content_safety|diff|git|preview|repo_graph|runtime|search|text_layout|tree)\.rs$)'}
 target_dir=${E2E_COVERAGE_TARGET_DIR:-target/llvm-cov-e2e}
 helper_target_dir=$repo_root/target
 

@@ -1,3 +1,7 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/latte-term-test"]
+
 [package]
 name = "latte-lens"
 version = "0.3.0"
@@ -80,6 +84,7 @@ windows-sys = { version = "=0.61.2", features = [
 
 [dev-dependencies]
 criterion = "0.7"
+latte-term-test = { path = "crates/latte-term-test" }
 tempfile = "3.20"
 
 [[bench]]

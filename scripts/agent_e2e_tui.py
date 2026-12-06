@@ -11,6 +11,7 @@ from pathlib import Path
 from e2e.fixtures import create_navigation_fixture
 from e2e.runner import print_summary, run_suite
 from e2e.scenarios import ScenarioCase, ScenarioContext, validate_clipboard_mode
+from e2e.visual import DEFAULT_THEME_PRESET, THEME_PRESETS
 
 
 def click_screen_marker(context: ScenarioContext, marker: str) -> None:
@@ -193,6 +194,14 @@ def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--artifact-dir", type=Path)
+    parser.add_argument("--export-svg", type=Path)
+    parser.add_argument("--export-png", type=Path)
+    parser.add_argument("--record-cast", type=Path)
+    parser.add_argument(
+        "--theme-preset",
+        choices=tuple(sorted(THEME_PRESETS)),
+        default=DEFAULT_THEME_PRESET,
+    )
     return parser.parse_args()
 
 
@@ -216,6 +225,10 @@ def main() -> int:
         binary,
         clipboard_mode,
         arguments.artifact_dir.resolve() if arguments.artifact_dir else None,
+        theme_preset=arguments.theme_preset,
+        export_svg_dir=arguments.export_svg.resolve() if arguments.export_svg else None,
+        export_png_dir=arguments.export_png.resolve() if arguments.export_png else None,
+        record_cast_dir=arguments.record_cast.resolve() if arguments.record_cast else None,
     )
     print_summary(summary)
     return 0 if summary["status"] == "passed" else 1
