@@ -490,13 +490,12 @@ mod tests {
         assert_eq!(zero_err.kind(), std::io::ErrorKind::InvalidInput);
 
         // 1. Clean interactive PTY exit exercising mouse, paste, resize, growth, and modes.
+        // Use strictly POSIX `stty -echo` + `read -r` so Ubuntu's `/bin/sh` (`dash`) works identically.
         let mut cmd = Command::new("/bin/sh");
         cmd.args([
             "-c",
-            "stty raw -echo; printf '\\033[?1049h\\033[?1000h\\033[>1uREADY_PTY'; \
-             while IFS= read -r -n 1 ch; do \
-               if [ \"$ch\" = 'Q' ]; then break; fi; \
-             done; \
+            "stty -echo; printf '\\033[?1049h\\033[?1000h\\033[>1uREADY_PTY'; \
+             IFS= read -r _done; \
              printf '\\033[<u\\033[?1000l\\033[?1049l'",
         ]);
         let mut session = PtySession::spawn_with_options(
@@ -533,7 +532,7 @@ mod tests {
         assert!(session.export_screen().contains("READY_PTY"));
 
         session.capture_pre_quit_screen();
-        session.write(b"Q").expect("write quit byte");
+        session.write(b"Q\n").expect("write quit line");
         let report = session.finish(Duration::from_secs(5)).expect("clean exit");
         assert!(report.status.success());
         assert!(report.modes.restored);
