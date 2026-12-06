@@ -51,5 +51,5 @@ python3 scripts/e2e_tui.py target/debug/latte-lens \
 Supported presets across both Rust (`ThemePreset`) and Python (`--theme-preset`):
 
 - `latte-dark` (default): `#1e1e1e` / `#d4d4d4` (`src/theme.rs`)
-- `latte-tui`: `#181818` / `#ececec` (`latte-design/TUI-DESIGN.md`)
+- `latte-tui`: `#181818` / `#ececec` (Latte Co shared TUI palette)
 - `continue-dark`: `#161514` / `#f2f0ec` (Continue desktop terminal)

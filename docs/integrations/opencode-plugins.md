@@ -1,12 +1,12 @@
-# OpenCode 插件集成
+# OpenCode Plugin Integration
 
-Latte Lens 通过 OpenCode 官方本地插件 API 接收 session、activity、turn、permission、tool 和子 session 状态。插件只是 `latte-lens hook` 的 JavaScript 桥接层；adapter、传输、metadata fallback 和多 Lens fan-out 都编译在 `latte-lens` 中，没有额外守护进程。
+Latte Lens receives session, activity, turn, permission, tool, and child-session status from OpenCode via OpenCode's official local plugin API. The plugin is a thin JavaScript bridge to `latte-lens hook`; the adapter, local IPC transport, metadata fallback, and multi-Lens fan-out are all compiled into `latte-lens` with no extra daemon.
 
-## 安装
+## Installation
 
-安装器经用户确认后会运行 `latte-lens hooks setup`，把内置插件安装到 `~/.config/opencode/plugins/latte-lens.js`；设置 `XDG_CONFIG_HOME` 时使用该配置根。现有同名文件只有在能识别为 Latte Lens 插件时才会升级，否则 Setup 拒绝覆盖。事务备份、失败回滚和恢复方法见 [Code Agent Hooks 安装与恢复](./hook-setup.md)。
+After user confirmation, the installer runs `latte-lens hooks setup`, installing the bundled plugin at `~/.config/opencode/plugins/latte-lens.js` (or `$XDG_CONFIG_HOME/opencode/plugins/latte-lens.js` when `XDG_CONFIG_HOME` is set). An existing file at that path is upgraded only when it is recognized as a Latte Lens plugin; otherwise setup refuses to overwrite it. See [Code Agent Hook Setup and Restore](./hook-setup.md) for transactional backup, rollback, and restore details.
 
-需要只对单个项目启用时，把项目级插件放在 OpenCode 工作区的 `.opencode/plugins/`：
+To enable the integration for a single project only, place the plugin in `.opencode/plugins/` inside that OpenCode workspace:
 
 ```sh
 mkdir -p .opencode/plugins
@@ -14,17 +14,17 @@ cp /path/to/latte-lens/integrations/opencode/latte-lens.js \
   .opencode/plugins/latte-lens.js
 ```
 
-OpenCode 启动时会自动加载用户级或项目级插件目录中的 JavaScript/TypeScript 文件。Latte Lens binary 必须位于 OpenCode 继承的 `PATH`；也可以显式指定：
+OpenCode automatically loads JavaScript and TypeScript files from user-level and project-level plugin directories on startup. The `latte-lens` binary must be on the `PATH` inherited by OpenCode, or specified explicitly:
 
 ```sh
 LATTE_LENS_BIN=/absolute/path/to/latte-lens opencode
 ```
 
-插件不依赖 npm 包，不读取或修改 `opencode.json`。复制文件时必须保留现有插件，不能覆盖整个 `.opencode` 目录。
+The plugin has zero npm dependencies and never reads or modifies `opencode.json`. When copying manually, preserve any existing plugins rather than replacing `.opencode/`.
 
-## 工作区归属
+## Workspace Ownership
 
-插件使用 OpenCode 初始化上下文中的 `directory` 调用：
+The plugin invokes `latte-lens hook` using the `directory` provided in OpenCode's plugin initialization context:
 
 ```text
 latte-lens hook \
@@ -33,66 +33,66 @@ latte-lens hook \
   --workspace <OpenCode directory>
 ```
 
-`latte-lens hook` 会 canonicalize 该目录。只有从相同 canonical 目录启动的 Lens 才接收事件：
+`latte-lens hook` canonicalizes that directory. Only Lens instances launched from the exact same canonical directory receive events:
 
-- Lens 在仓库根目录、OpenCode 在子目录启动时，不归入同一个工作区；
-- 同一目录中的多个 OpenCode session 使用各自 native `sessionID` 独立展示；
-- 同一目录中的多个 Lens receiver 都能收到实时事件；
-- 没有 Lens 运行时，事件降级写入私有 metadata，之后启动 Lens 仍能发现 session。
+- A Lens instance at the repository root and an OpenCode session in a subdirectory do not share a workspace.
+- Multiple OpenCode sessions in the same directory appear independently via their native `sessionID`.
+- Multiple Lens receivers watching the same directory each receive live events.
+- When no Lens instance is running, events fall back to writing private metadata so a subsequent Lens launch still discovers the session.
 
-插件调用没有 shell 拼接，stdout/stderr 被丢弃，并在 1 秒后终止异常卡住的 Hook 进程。任何启动、解析或投递失败都 fail-open，不改变 OpenCode 的正常行为。
+The plugin spawns `latte-lens` with argv arrays (no shell interpolation), discards stdout/stderr, and terminates a stalled hook process after 1 second. Any spawn, parse, or delivery error fails open without affecting OpenCode.
 
-## 事件映射
+## Event Mapping
 
-| OpenCode 入口 | Latte Lens 状态 | 说明 |
+| OpenCode Entrypoint | Latte Lens State | Notes |
 | --- | --- | --- |
-| `session.created` / `session.updated` / `session.deleted` | Session、Lifecycle | created/deleted 是 native lifecycle 边界 |
-| `session.status` | Activity | `busy`、`retry`、`idle` 是权威状态 |
-| user `message.updated` | Turn Started | 只转发 session/message ID |
-| `session.status: idle` | Turn Completed | 使用插件内存中当前 user message ID 关联 |
-| `session.error` | Turn Failed | 不把一次 turn error 误标成整个 session failed |
-| `permission.asked` / `permission.replied` | Requested、Granted、Denied | `once`/`always` 为 Granted，`reject` 为 Denied |
-| `tool.execute.before` / `tool.execute.after` | Tool Started、Completed | after 只表示成功完成 |
-| tool error `message.part.updated` | Tool Failed | 补齐 direct after hook 不覆盖的失败终态 |
-| child session `parentID` | Agent Observed、Released | 子 session 作为父 session 的 subagent 展示 |
+| `session.created` / `session.updated` / `session.deleted` | Session, Lifecycle | `created`/`deleted` are native lifecycle boundaries |
+| `session.status` | Activity | `busy`, `retry`, and `idle` are authoritative states |
+| User `message.updated` | Turn `Started` | Forwards only session/message IDs |
+| `session.status: idle` | Turn `Completed` | Correlated with the active user message ID tracked in plugin memory |
+| `session.error` | Turn `Failed` | Fails the turn without marking the entire session failed |
+| `permission.asked` / `permission.replied` | `Requested`, `Granted`, `Denied` | `once`/`always` map to `Granted`; `reject` maps to `Denied` |
+| `tool.execute.before` / `tool.execute.after` | Tool `Started`, `Completed` | `after` represents successful completion only |
+| Tool error `message.part.updated` | Tool `Failed` | Captures tool failure terminals not covered by the direct `after` hook |
+| Child session `parentID` | Agent `Observed`, `Released` | Displays child sessions as subagents under their parent session |
 
-`session.idle` 不重复转发，因为 OpenCode 源码在发布 `session.status: idle` 后紧接着发布该兼容事件。`session.diff` 也暂不转发：它表达当前 diff snapshot，而现有 Hook event reducer 只支持增量 Change 计数；强行映射会在重复 snapshot 时累加错误。Lens 的 Git Changes 视图仍独立读取实际工作区，OpenCode Change 能力保持 Unsupported，等待 snapshot/provider 契约接线。
+`session.idle` is intentionally not forwarded because OpenCode emits it immediately after `session.status: idle` for backwards compatibility. `session.diff` is also not forwarded yet: it represents a current diff snapshot, whereas the hook event reducer only models incremental `Change` counts and would double-count repeated snapshots. Latte Lens's Git Changes view independently inspects the working tree, while OpenCode `Change` remains `Unsupported` pending a dedicated snapshot/provider contract.
 
-## 数据边界
+## Data Boundary
 
-插件只向 adapter 发送这些有界字段：
+The plugin forwards only these bounded fields to the adapter:
 
-- `session_id`、可选 `parent_session_id`；
-- `turn_id`；
-- `tool_call_id`、`tool_name`；
-- `permission_id`、`reply`；
-- `status`、`hook_event_name` 和单次 bridge `event_id`。
+- `session_id` and optional `parent_session_id`
+- `turn_id`
+- `tool_call_id` and `tool_name`
+- `permission_id` and `reply`
+- `status`, `hook_event_name`, and a per-bridge `event_id`
 
-以下原始内容不会进入 Hook stdin、IPC、metadata、日志或 TUI 状态：prompt/message 文本、session title、模型、tool arguments/output、permission patterns/metadata、error 内容、diff/file path、原始 directory/worktree。
+The following raw data never enters hook stdin, IPC, metadata, logs, or TUI state: prompt/message text, session titles, model names, tool arguments/output, permission patterns/metadata, error text, diffs/file paths, or raw directory/worktree paths.
 
-## 能力声明
+## Capability Declaration
 
-| Domain | Support | 边界 |
+| Domain | Support | Boundary |
 | --- | --- | --- |
-| Session | Confirmed | 支持的 native 事件都携带 `sessionID` |
-| Lifecycle | Confirmed | created/deleted 明确覆盖生命周期边界 |
-| Activity | Confirmed | native status 明确区分 busy/retry/idle |
-| Tool | Confirmed | before/after 与 error part 覆盖开始和终态 |
-| Turn | Partial | 完成/失败依赖当前插件进程中的 message correlation，无历史 snapshot |
-| Permission | Partial | 可见交互式 asked/replied；规则自动放行/拒绝不可见 |
-| Agent Topology | Partial | parentID 是权威关系，但没有现存拓扑 snapshot |
-| Change、Artifact | Unsupported | 不从当前事件桥推断或累加不可靠事实 |
+| Session | Confirmed | Every supported native event carries `sessionID` |
+| Lifecycle | Confirmed | `session.created`/`deleted` cover lifecycle boundaries explicitly |
+| Activity | Confirmed | `session.status` distinguishes `busy`, `retry`, and `idle` |
+| Tool | Confirmed | `before`/`after` and error parts cover start and both terminals |
+| Turn | Partial | Completion/failure relies on in-process message correlation; no historical snapshot |
+| Permission | Partial | Interactive `asked`/`replied` are visible; automatic rule allow/deny decisions are not |
+| Agent Topology | Partial | `parentID` is authoritative, but no pre-existing topology snapshot is available |
+| Change, Artifact | Unsupported | Not inferred or accumulated from the current event bridge |
 
-## 验证
+## Verification
 
 ```sh
-# Adapter UT、registry contract 和最终二进制 Hook E2E
+# Adapter unit tests, registry contracts, and final-binary hook E2E
 make agent-ut
 make agent-contract
 make agent-e2e-hook
 
-# 本机已安装 OpenCode 时运行真实插件兼容性 canary
+# Optional real-plugin compatibility canary when OpenCode is installed locally
 make opencode-plugin-canary
 ```
 
-真实 canary 使用临时 HOME、临时插件目录、loopback OpenCode server 和空 session.create 请求。它不读取用户 OpenCode 配置、不携带 provider key、不发送 prompt、不调用模型，并阻断公共网络访问。
+The canary uses a temporary `HOME`, temporary plugin directory, loopback OpenCode server, and an empty `session.create` request. It never reads user OpenCode settings, sends provider keys, prompts a model, or contacts the public network.
