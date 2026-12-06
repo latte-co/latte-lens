@@ -497,7 +497,7 @@ impl TerminalScreen {
 /// Stateful streaming terminal emulator combining `vt100`, [`TerminalModes`], pre-exit snapshots,
 /// and optional asciicast v2 event capture.
 ///
-/// Use this directly for stream-based hosts (such as `continue-server`'s `TerminalOutput` RPC),
+/// Use this directly for stream-based hosts (such as `latte-work-server`'s `TerminalOutput` RPC),
 /// or indirectly through `PtySession` when spawning a local final binary.
 pub struct TerminalEmulator {
     parser: vt100::Parser,

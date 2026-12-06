@@ -17,7 +17,7 @@ serde_json = "1.0"
 vt100 = "0.18"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", optional = true, features = ["process", "signal", "term"] }
+nix = { version = "0.30", optional = true, features = ["poll", "process", "signal", "term"] }
 
 [dev-dependencies]
 tempfile = "3.20"

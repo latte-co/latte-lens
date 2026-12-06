@@ -6,7 +6,7 @@ use latte_term_test::{
 
 #[test]
 fn stream_emulator_contract_supports_incremental_rpc_terminal_consumers() {
-    // Mirrors how `continue-server` feeds `TerminalOutput` bytes into `latte-term-test`
+    // Mirrors how `latte-work-server` feeds `TerminalOutput` bytes into `latte-term-test`
     // without requiring `local-pty`.
     let mut emulator = TerminalEmulator::new(12, 60);
     emulator.enable_recording();
@@ -46,15 +46,100 @@ fn stream_emulator_contract_supports_incremental_rpc_terminal_consumers() {
 }
 
 #[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use latte_term_test::PtySession;
+
+/// Scrollback capacity used for both the live session and the resize baseline replay.
+#[cfg(unix)]
+const SCROLLBACK: usize = 128;
+
+/// Waits until the product has repainted for `to` after a live resize.
+///
+/// The embedded emulator keeps the previous frame when it is resized, so a size check alone
+/// passes before the product has reacted to `SIGWINCH`. A repaint is proven by requiring the
+/// frame to differ from what the emulator shows when the same resize is replayed, with no
+/// product output, over the bytes captured before the resize.
+#[cfg(unix)]
+fn wait_for_resize_redraw(
+    session: &PtySession,
+    output_before_resize: &[u8],
+    from: (u16, u16),
+    to: (u16, u16),
+    markers: &[&str],
+    timeout: Duration,
+) -> bool {
+    let mut replay = TerminalEmulator::with_scrollback(from.0, from.1, SCROLLBACK);
+    replay.process(output_before_resize);
+    replay.resize(to.0, to.1);
+    let untouched = replay.screen().rows();
+
+    let repainted = session.wait_for_screen(timeout, |screen| {
+        screen.size() == to
+            && markers.iter().all(|marker| screen.contains(marker))
+            && screen.rows() != untouched
+    });
+    // The product must also have written something after the resize was requested.
+    repainted && session.output().len() > output_before_resize.len()
+}
+
+/// Guards the oracle above: a program that ignores `SIGWINCH` never repaints, so the live frame
+/// must equal the replayed baseline and the oracle must stay silent.
+#[cfg(unix)]
+#[test]
+fn resize_oracle_stays_silent_when_nothing_repaints_for_the_new_size() {
+    use latte_term_test::{PtyOptions, TerminalEmulator};
+    use std::process::Command;
+
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "trap '' WINCH; printf 'LINE_ONE\\nLINE_TWO'; sleep 5"]);
+    let mut session = PtySession::spawn_with_options(
+        command,
+        PtyOptions {
+            rows: 8,
+            cols: 40,
+            scrollback: SCROLLBACK,
+            ..PtyOptions::default()
+        },
+    )
+    .expect("spawn sh in PTY");
+    assert!(session.wait_for_screen_text(&["LINE_TWO"], &[], Duration::from_secs(5)));
+
+    let output_before_resize = session.output();
+    session.resize(6, 24).expect("resize");
+
+    let mut replay = TerminalEmulator::with_scrollback(8, 40, SCROLLBACK);
+    replay.process(&output_before_resize);
+    replay.resize(6, 24);
+
+    assert!(
+        !wait_for_resize_redraw(
+            &session,
+            &output_before_resize,
+            (8, 40),
+            (6, 24),
+            &["LINE_ONE"],
+            Duration::from_millis(300)
+        ),
+        "a program that ignores SIGWINCH must not be reported as redrawn"
+    );
+    assert_eq!(
+        session.screen().rows(),
+        replay.screen().rows(),
+        "the baseline must reproduce the frame exactly when nothing repainted"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_restoration() {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
-    use std::time::Duration;
 
     use latte_term_test::{
-        PtyOptions, PtySession, TerminalColor, input, maybe_write_failure_svg, write_asciicast_v2,
+        PtyOptions, TerminalColor, input, maybe_write_failure_svg, write_asciicast_v2,
         write_screen_svg,
     };
 
@@ -131,8 +216,9 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
         PtyOptions {
             rows: 30,
             cols: 120,
-            scrollback: 128,
+            scrollback: SCROLLBACK,
             record_cast: true,
+            ..PtyOptions::default()
         },
     )
     .expect("spawn latte-lens in PTY");
@@ -172,19 +258,31 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
     );
 
     // Live resize + redraw while keeping TerminalModes ledger intact.
+    let output_before_resize = session.output();
     session.resize(24, 96).expect("resize down");
     assert!(
-        session.wait_for_screen(Duration::from_secs(5), |screen| {
-            screen.size() == (24, 96) && screen.contains("LATTE LENS")
-        }),
+        wait_for_resize_redraw(
+            &session,
+            &output_before_resize,
+            (30, 120),
+            (24, 96),
+            &["LATTE LENS"],
+            Duration::from_secs(5)
+        ),
         "24x96 viewport did not redraw:\n{}",
         session.screen().frame_dump()
     );
+    let output_before_resize = session.output();
     session.resize(30, 120).expect("resize restore");
     assert!(
-        session.wait_for_screen(Duration::from_secs(5), |screen| {
-            screen.size() == (30, 120) && screen.contains("alpha.rs")
-        }),
+        wait_for_resize_redraw(
+            &session,
+            &output_before_resize,
+            (24, 96),
+            (30, 120),
+            &["alpha.rs"],
+            Duration::from_secs(5)
+        ),
         "30x120 viewport did not redraw:\n{}",
         session.screen().frame_dump()
     );
@@ -228,15 +326,25 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
         "terminal modes leaked after exit: {:?}",
         report.modes
     );
-    for expected in [1000_u16, 1002, 1003, 1006, 1049, 2004] {
+    for expected in [1000_u16, 1002, 1003, 1015, 1006, 1049, 2004] {
         assert!(
             report.modes.disabled_private_modes.contains(&expected),
             "expected ?{expected} to be disabled on exit: {:?}",
             report.modes
         );
     }
-    assert_eq!(report.modes.kitty_keyboard_pushes, 1);
-    assert_eq!(report.modes.kitty_keyboard_pops, 1);
+    // Latte Lens pushes the Kitty keyboard protocol once it is enabled. What must hold is that
+    // every push is paired with a pop, not how many pushes a given startup produced.
+    assert!(
+        report.modes.kitty_keyboard_pushes > 0,
+        "expected at least one Kitty keyboard push: {:?}",
+        report.modes
+    );
+    assert_eq!(
+        report.modes.kitty_keyboard_pops, report.modes.kitty_keyboard_pushes,
+        "unbalanced Kitty keyboard stack: {:?}",
+        report.modes
+    );
     assert_eq!(report.modes.kitty_keyboard_depth, 0);
 
     // Verify deterministic SVG and asciicast v2 byproducts from the same E2E run.
