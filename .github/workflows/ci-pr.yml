@@ -43,6 +43,14 @@ jobs:
           shared-key: stable-${{ runner.os }}
           save-if: false
       - run: make test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: latte-lens-test-${{ runner.os }}
+          path: target/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 1
 
   msrv:
     name: MSRV (1.88.0)
@@ -185,7 +193,7 @@ jobs:
           repeated_real_crashes_back_off_and_fifth_failure_stops_spawning
           -- --ignored --exact --nocapture
       - name: Run unit and integration tests in parallel
-        run: cargo test --all-targets --all-features --locked
+        run: cargo test --workspace --all-targets --all-features --locked
       - name: Build the release binary
         run: cargo build --release --locked
       - name: Package the Windows release
