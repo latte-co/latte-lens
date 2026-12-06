@@ -11813,7 +11813,7 @@ const fn freshness_label(value: ObservationFreshness) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Cursor, process::Command};
+    use std::{fs, process::Command};
 
     use ratatui::{Terminal, backend::TestBackend};
 
@@ -15855,7 +15855,10 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "rich-media")]
     fn image_preview_app() -> App {
+        use std::io::Cursor;
+
         let directory = tempfile::tempdir().unwrap();
         let root = directory.keep();
         let image = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(4, 2, |x, y| {
@@ -15871,6 +15874,7 @@ mod tests {
         app
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn terminal_image_requires_an_explicit_unavailable_viewer_prompt() {
         let mut app = image_preview_app();
@@ -15891,6 +15895,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn unavailable_viewer_prompt_can_render_or_cancel_truecolor_preview() {
         let mut app = image_preview_app();

@@ -1,21 +1,38 @@
+//! Semantic classification and line-number annotation for unified diffs.
+
+/// Semantic role of one line in a unified diff output.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DiffLineKind {
+pub enum DiffLineKind {
+    /// Diff header, section divider, or informational note outside a hunk.
     Metadata,
+    /// Unified hunk header (`@@ -old,+new @@`).
     Hunk,
+    /// Unchanged context line (` ` prefix) present in both old and new files.
     Context,
+    /// Added line (`+` prefix) present only in the new file.
     Addition,
+    /// Deleted line (`-` prefix) present only in the old file.
     Deletion,
+    /// Trailing newline marker (`\ No newline at end of file`).
     NoNewline,
 }
 
+/// Semantic kind and old/new 1-based line numbers for one unified diff line.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DiffLineAnnotation {
+pub struct DiffLineAnnotation {
+    /// Semantic classification of the diff line.
     pub kind: DiffLineKind,
+    /// 1-based line number in the old file, present for context and deletion lines.
     pub old_line: Option<usize>,
+    /// 1-based line number in the new file, present for context and addition lines.
     pub new_line: Option<usize>,
 }
 
-pub(crate) fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
+/// Annotates every line of a unified diff with its [`DiffLineKind`] and old/new
+/// line numbers.
+///
+/// The returned vector always has the same length and ordering as `lines`.
+pub fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
     let mut old_line = None;
     let mut new_line = None;
     lines
@@ -59,7 +76,9 @@ pub(crate) fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
         .collect()
 }
 
-pub(crate) fn line_number_width(annotations: &[DiffLineAnnotation]) -> usize {
+/// Returns the decimal digit width required to align all old/new line numbers
+/// in `annotations` (at least `1`).
+pub fn line_number_width(annotations: &[DiffLineAnnotation]) -> usize {
     annotations
         .iter()
         .flat_map(|annotation| [annotation.old_line, annotation.new_line])

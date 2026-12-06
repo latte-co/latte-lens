@@ -1,8 +1,9 @@
 mod support;
 
+#[cfg(feature = "rich-media")]
+use std::io::{Cursor, Write};
 use std::{
     fs,
-    io::{Cursor, Write},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -2455,6 +2456,7 @@ fn binary_file_explains_how_to_add_a_preview_provider() {
     assert!(app.tab().content.lines[1].contains("PreviewProvider"));
 }
 
+#[cfg(feature = "rich-media")]
 #[test]
 fn app_uses_metadata_and_explicit_actions_for_png() {
     let fixture = TestRepo::new();
@@ -2499,6 +2501,7 @@ fn app_uses_metadata_and_explicit_actions_for_png() {
     assert_eq!(app.tab().content.lines, metadata);
 }
 
+#[cfg(feature = "rich-media")]
 #[test]
 fn app_uses_the_builtin_common_file_provider_for_every_pdf_page() {
     let fixture = TestRepo::new();
@@ -2542,6 +2545,7 @@ fn app_uses_the_builtin_common_file_provider_for_every_pdf_page() {
     );
 }
 
+#[cfg(feature = "rich-media")]
 #[test]
 fn pdf_uses_the_same_o_and_clickable_open_action_without_image_fallback() {
     let fixture = TestRepo::new();
@@ -2628,6 +2632,7 @@ fn script_activation_is_blocked_before_the_system_adapter() {
     );
 }
 
+#[cfg(feature = "rich-media")]
 #[test]
 fn app_uses_the_builtin_common_file_provider_for_docx() {
     let fixture = TestRepo::new();
@@ -2661,6 +2666,7 @@ fn app_uses_the_builtin_common_file_provider_for_docx() {
     );
 }
 
+#[cfg(feature = "rich-media")]
 #[test]
 fn app_does_not_render_a_script_disguised_as_a_pdf() {
     let fixture = TestRepo::new();
@@ -2720,6 +2726,7 @@ fn app_accepts_a_custom_pdf_preview_provider() {
     assert_eq!(app.tab().content.lines, ["PDF page one"]);
 }
 
+#[cfg(feature = "rich-media")]
 fn common_preview_png_fixture() -> Vec<u8> {
     let image = image::DynamicImage::ImageRgba8(image::ImageBuffer::from_fn(4, 2, |x, _| {
         if x < 2 {
@@ -2733,6 +2740,7 @@ fn common_preview_png_fixture() -> Vec<u8> {
     bytes.into_inner()
 }
 
+#[cfg(feature = "rich-media")]
 fn common_preview_pdf_fixture(pages: &[Option<&str>]) -> Vec<u8> {
     use lopdf::{Document, Object, Stream, content::Operation, dictionary};
 
@@ -2786,6 +2794,7 @@ fn common_preview_pdf_fixture(pages: &[Option<&str>]) -> Vec<u8> {
     bytes
 }
 
+#[cfg(feature = "rich-media")]
 fn common_preview_docx_fixture() -> Vec<u8> {
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 

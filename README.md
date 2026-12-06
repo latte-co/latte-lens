@@ -539,6 +539,27 @@ UI.
 See [docs/design/preview-providers.md](docs/design/preview-providers.md) for the provider
 contract and an integration example.
 
+## Embedding as a library (`headless`)
+
+Sibling Rust tools can embed Latte Lens's workspace inspection engine directly
+without pulling in binary-media parsers by disabling default features (which
+turns off the optional `rich-media` feature for PNG/JPEG/GIF/WebP, PDF, and
+DOCX decoding):
+
+```toml
+latte-lens = { version = "0.3", default-features = false }
+```
+
+Use `latte_lens::headless::HeadlessWorkspace` on a background worker thread for:
+
+- `list_tree()` and `expand_directory(rel)` — bounded directory scanning with
+  cached workspace-relative Git statuses;
+- `load_preview(rel)` — content-safe, syntax-highlighted previews routed
+  through `PreviewRequest::open_regular`;
+- `load_git_changes()` / `load_git_changes_with_stats(bool)` and
+  `load_file_diff(rel)` — workspace-scoped read-only Git status, batched
+  `--numstat` counts, and annotated unified diffs via `latte_lens::diff`.
+
 ## Engineering commands
 
 Run `make help` to see the complete command list. The common quality loop is:

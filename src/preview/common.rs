@@ -60,6 +60,7 @@ pub(super) enum ProbeFormat {
     Unknown,
 }
 
+#[cfg(feature = "rich-media")]
 pub(super) fn probe_format(bytes: &[u8]) -> ProbeFormat {
     if bytes.starts_with(b"%PDF-") {
         return ProbeFormat::Supported(CommonFormat::Pdf);
@@ -391,5 +392,96 @@ mod tests {
             rows: 24,
         });
         assert!(cache.get(&terminal).is_none());
+    }
+
+    #[test]
+    fn prepend_notice_preserves_metadata_highlights_and_bounds() {
+        let span = crate::preview::HighlightSpan {
+            range: 0..5,
+            kind: crate::preview::HighlightKind::Keyword,
+        };
+        let mut content = PreviewContent::new(vec![
+            "alpha".to_owned(),
+            "beta".to_owned(),
+            "gamma".to_owned(),
+        ])
+        .with_kind(crate::preview::PreviewKind::Image(
+            crate::preview::ImagePreviewFormat::Png,
+        ))
+        .with_line_numbers(false)
+        .with_highlights(vec![vec![span.clone()], Vec::new(), Vec::new()]);
+        content.truncated = true;
+
+        let result = prepend_notice(content, "Notice", 1024, 3);
+        assert_eq!(
+            result.kind,
+            crate::preview::PreviewKind::Image(crate::preview::ImagePreviewFormat::Png)
+        );
+        assert!(!result.show_line_numbers);
+        assert!(result.truncated);
+        assert_eq!(result.lines, ["Notice", "alpha", "beta"]);
+        assert_eq!(result.highlights.len(), 3);
+        assert!(result.highlights[0].is_empty());
+        assert_eq!(result.highlights[1], vec![span]);
+        assert!(result.highlights[2].is_empty());
+    }
+
+    #[test]
+    fn truncate_utf8_and_sanitized_error_respect_utf8_boundaries() {
+        assert_eq!(
+            truncate_utf8("ascii".to_owned(), 10),
+            ("ascii".to_owned(), false)
+        );
+        assert_eq!(truncate_utf8("aéβ".to_owned(), 2), ("a".to_owned(), true));
+
+        let cleaned = sanitized_error(&"line1\nline2\r\x1b[31mred");
+        assert!(!cleaned.contains('\n'));
+        assert!(!cleaned.contains('\r'));
+        assert!(!cleaned.contains('\x1b'));
+        assert!(cleaned.contains("<U+001B>"));
+
+        let oversized = "x".repeat(MAX_ERROR_BYTES + 64);
+        assert_eq!(sanitized_error(&oversized).len(), MAX_ERROR_BYTES);
+    }
+
+    #[test]
+    fn parse_budget_enforces_event_limit_and_stage_check() {
+        let mut budget = ParseBudget::new(1);
+        assert!(budget.check().is_ok());
+        assert!(budget.check_stage().is_ok());
+        assert!(budget.check().is_err());
+    }
+
+    #[test]
+    fn cache_replaces_existing_skips_oversized_and_evicts_oldest() {
+        let mut cache = PreviewCache::default();
+        let make_key = |digest: u64| CacheKey {
+            path: PathBuf::from(format!("file-{digest}.pdf")),
+            format: CommonFormat::Pdf,
+            input_len: 10,
+            digest,
+            max_bytes: 1024,
+            max_lines: 10,
+            terminal_image_size: None,
+        };
+
+        cache.insert(
+            make_key(0),
+            PreviewContent::new(vec!["x".repeat(CACHE_MAX_BYTES + 1)]),
+        );
+        assert_eq!(cache.len(), 0);
+
+        let key = make_key(1);
+        cache.insert(key.clone(), PreviewContent::new(vec!["v1".to_owned()]));
+        cache.insert(key.clone(), PreviewContent::new(vec!["v2".to_owned()]));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.get(&key).unwrap().lines, ["v2"]);
+
+        for id in 2..=(CACHE_MAX_ENTRIES as u64 + 3) {
+            cache.insert(make_key(id), PreviewContent::new(vec![format!("v{id}")]));
+        }
+        assert_eq!(cache.len(), CACHE_MAX_ENTRIES);
+        assert!(cache.get(&key).is_none());
+        assert!(cache.get(&make_key(CACHE_MAX_ENTRIES as u64 + 3)).is_some());
     }
 }

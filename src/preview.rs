@@ -5,10 +5,14 @@
 //! format-specific renderer without coupling the UI to that renderer.
 
 mod common;
+#[cfg(feature = "rich-media")]
 mod common_files;
+#[cfg(feature = "rich-media")]
 mod docx_preview;
+#[cfg(feature = "rich-media")]
 mod image_preview;
 mod markdown_render;
+#[cfg(feature = "rich-media")]
 mod pdf_preview;
 
 use std::{
@@ -390,6 +394,7 @@ impl PreviewRegistry {
             provider: Arc::new(TextPreviewProvider),
             fold_source: FoldSource::BuiltinText,
         });
+        #[cfg(feature = "rich-media")]
         registry.providers.push(ProviderEntry {
             provider: Arc::new(common_files::CommonFilePreviewProvider::default()),
             fold_source: FoldSource::None,

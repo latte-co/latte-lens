@@ -241,7 +241,8 @@ function Install-LatteLens {
             throw "checksum verification failed for $archiveName"
         }
 
-        Expand-Archive -LiteralPath $archive -DestinationPath $temporaryDirectory
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($archive, $temporaryDirectory)
         $sourceBinary = Join-Path $temporaryDirectory "$package\latte-lens.exe"
         if (-not (Test-Path -LiteralPath $sourceBinary -PathType Leaf)) {
             throw "release archive did not contain latte-lens.exe"

@@ -6,10 +6,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+#[cfg(feature = "rich-media")]
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
 };
+#[cfg(feature = "rich-media")]
 use zip::ZipArchive;
 
 use crate::content_safety::{FileFingerprint, OpenRegular, SafeFile, open_regular};
@@ -23,9 +25,13 @@ use std::{
 };
 
 const OPEN_PROBE_BYTES: usize = 8 * 1024;
+#[cfg(feature = "rich-media")]
 const MAX_OOXML_ENTRIES: usize = 4_096;
+#[cfg(feature = "rich-media")]
 const MAX_CONTENT_TYPES_BYTES: u64 = 1024 * 1024;
+#[cfg(feature = "rich-media")]
 const MAX_CONTENT_TYPES_EVENTS: usize = 100_000;
+#[cfg(feature = "rich-media")]
 const MAX_CONTENT_TYPES_DEPTH: usize = 128;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -453,6 +459,7 @@ fn detect_passive_type(
     Ok(detected)
 }
 
+#[cfg(feature = "rich-media")]
 fn detect_ooxml(file: SafeFile) -> Result<Option<PassiveType>> {
     let mut archive = ZipArchive::new(file).context("cannot inspect OOXML ZIP container")?;
     if archive.offset() != 0 {
@@ -483,6 +490,12 @@ fn detect_ooxml(file: SafeFile) -> Result<Option<PassiveType>> {
     parse_ooxml_content_types(&bytes)
 }
 
+#[cfg(not(feature = "rich-media"))]
+fn detect_ooxml(_file: SafeFile) -> Result<Option<PassiveType>> {
+    bail!("OOXML inspection requires the `rich-media` feature")
+}
+
+#[cfg(feature = "rich-media")]
 fn parse_ooxml_content_types(bytes: &[u8]) -> Result<Option<PassiveType>> {
     std::str::from_utf8(bytes).context("OOXML content types are not UTF-8")?;
     let mut reader = Reader::from_reader(bytes);
@@ -515,6 +528,7 @@ fn parse_ooxml_content_types(bytes: &[u8]) -> Result<Option<PassiveType>> {
     }
 }
 
+#[cfg(feature = "rich-media")]
 fn inspect_ooxml_content_type(
     element: &BytesStart<'_>,
     detected: &mut Option<PassiveType>,
@@ -552,6 +566,7 @@ fn inspect_ooxml_content_type(
     Ok(())
 }
 
+#[cfg(feature = "rich-media")]
 fn xml_attribute(element: &BytesStart<'_>, name: &[u8]) -> Result<Option<String>> {
     for attribute in element.attributes().with_checks(true) {
         let attribute = attribute?;
@@ -754,11 +769,7 @@ fn outcome_from_status(name: &str, status: ExitStatus) -> PlatformOpenOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        io::{Cursor, Write},
-        path::Path,
-    };
+    use std::{fs, path::Path};
 
     use super::*;
 
@@ -770,7 +781,9 @@ mod tests {
         classify_file(&path, Some(&root), false)
     }
 
+    #[cfg(feature = "rich-media")]
     fn ooxml_fixture(content_types: &[u8]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
         use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
         let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
@@ -945,6 +958,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn ooxml_content_type_must_match_the_passive_suffix() {
         let bytes = ooxml_fixture(
@@ -959,6 +973,7 @@ mod tests {
         assert!(mismatch.to_string().contains("extension claims docx"));
     }
 
+    #[cfg(feature = "rich-media")]
     #[test]
     fn ooxml_parser_ignores_comment_text_but_blocks_real_macro_content_types() {
         let commented = ooxml_fixture(
