@@ -23,7 +23,8 @@ MAX_EVIDENCE_BYTES = 200 * 1024
 OLD_CANVAS_ESCAPE = b"48;2;12;10;9"
 
 # DEC private modes whose enable/disable lifecycle must be paired on clean exit.
-TRACKED_PRIVATE_MODES: tuple[int, ...] = (1049, 1000, 1002, 1003, 1006, 2004)
+# Keep identical to TRACKED_PRIVATE_MODES in crates/latte-term-test/src/modes.rs.
+TRACKED_PRIVATE_MODES: tuple[int, ...] = (1049, 1000, 1002, 1003, 1015, 1006, 2004)
 
 ColorValue = Optional[Union[Tuple[str, int], Tuple[str, int, int, int]]]
 BackgroundPredicate = Callable[[int, int, str, "CellStyle"], bool]
@@ -276,7 +277,6 @@ class TerminalScreen:
         self._text = bytearray()
         self._escape_kind: str | None = None
         self._sequence = bytearray()
-        self._string_saw_esc = False
 
     def clone(self) -> "TerminalScreen":
         """Create a detached snapshot of the current rendered grid and styles."""
@@ -501,44 +501,72 @@ class TerminalScreen:
             self.cursor_column = 0
 
     def _consume_escape(self, byte: int) -> None:
+        # Mirrors the `vte` state machine behind the Rust `vt100` emulator so both harnesses
+        # agree on where a sequence ends. Shared rules: ESC restarts an escape, CAN/SUB abort
+        # to ground, C0 controls are executed rather than collected, and DEL is ignored.
         if self._escape_kind == "intro":
-            if byte == ord("["):
-                self._escape_kind = "csi"
-                self._sequence.clear()
-            elif byte == ord("]"):
-                self._escape_kind = "osc"
-                self._sequence.clear()
-                self._string_saw_esc = False
-            elif byte in (ord("P"), ord("_"), ord("^"), ord("X")):
-                self._escape_kind = "string"
-                self._sequence.clear()
-                self._string_saw_esc = False
-            elif byte in (ord("("), ord(")"), ord("*"), ord("+")):
-                # Character set designation takes one following final byte.
-                self._escape_kind = "charset"
-            else:
-                self._escape_kind = None
-            return
-        if self._escape_kind == "charset":
-            self._escape_kind = None
-            return
-        if self._escape_kind in ("osc", "string"):
-            if self._string_saw_esc:
-                if byte == ord("\\"):
-                    self._escape_kind = None
-                    self._string_saw_esc = False
-                    return
-                self._string_saw_esc = byte == 0x1B
+            if byte == 0x1B:
                 return
-            if byte == 0x07 and self._escape_kind == "osc":
+            if byte in (0x18, 0x1A):
                 self._escape_kind = None
-            elif byte == 0x1B:
-                self._string_saw_esc = True
+            elif byte <= 0x1F:
+                self._consume_control(byte)
+            elif byte <= 0x2F:
+                # `ESC ( B`, `ESC SP F`, `ESC # 8`: wait for the final byte.
+                self._escape_kind = "escape_intermediate"
+            elif byte == 0x7F or byte >= 0x80:
+                pass
+            else:
+                self._escape_kind = self._escape_intro_target(byte)
+                self._sequence.clear()
             return
-        self._sequence.append(byte)
-        if 0x40 <= byte <= 0x7E:
-            self._execute_csi(bytes(self._sequence))
+        if self._escape_kind == "escape_intermediate":
+            if byte == 0x1B:
+                self._escape_kind = "intro"
+            elif byte in (0x18, 0x1A):
+                self._escape_kind = None
+            elif byte <= 0x1F:
+                self._consume_control(byte)
+            elif 0x30 <= byte <= 0x7E:
+                self._escape_kind = None
+            return
+        if self._escape_kind == "csi":
+            if byte == 0x1B:
+                self._escape_kind = "intro"
+                return
+            if byte in (0x18, 0x1A):
+                self._escape_kind = None
+                return
+            if byte <= 0x1F:
+                self._consume_control(byte)
+                return
+            if byte == 0x7F or byte >= 0x80:
+                return
+            self._sequence.append(byte)
+            if 0x40 <= byte <= 0x7E:
+                self._execute_csi(bytes(self._sequence))
+                self._escape_kind = None
+            return
+        # OSC, DCS, SOS, PM, and APC strings swallow everything until BEL (OSC only), CAN,
+        # or SUB. ESC always ends the string: the `\` of a following ST then dispatches
+        # harmlessly from the escape state.
+        if byte == 0x1B:
+            self._escape_kind = "intro"
+        elif byte in (0x18, 0x1A) or (byte == 0x07 and self._escape_kind == "osc"):
             self._escape_kind = None
+
+    @staticmethod
+    def _escape_intro_target(byte: int) -> str | None:
+        """Return the state entered by `byte` after ESC, or None for a standalone escape."""
+
+        if byte == ord("["):
+            return "csi"
+        if byte == ord("]"):
+            return "osc"
+        if byte in (ord("P"), ord("X"), ord("^"), ord("_")):
+            return "string"
+        # `ESC 7`, `ESC =`, `ESC M`, `ESC \` (stray ST), ... complete on their final byte.
+        return None
 
     def _execute_csi(self, sequence: bytes) -> None:
         final = chr(sequence[-1])
@@ -589,7 +617,7 @@ class TerminalScreen:
             self._erase_chars(count)
         elif final in ("h", "l") and prefix == "?":
             enabled = final == "h"
-            for mode in self._parameters(body, default=0):
+            for mode in self._private_modes(body):
                 self.modes.set_private(mode, enabled)
                 if mode == 1049:
                     if enabled:
@@ -611,6 +639,24 @@ class TerminalScreen:
             except ValueError:
                 values.append(default)
         return values or [default]
+
+    @staticmethod
+    def _private_modes(parameters: str) -> list[int]:
+        """Return DEC private mode numbers for `CSI ? ... h` / `l`.
+
+        vt100 only matches a parameter that is exactly `[mode]`, so a sub-parameter group such
+        as `1049:1`, or a token with a sign such as `+1049`, never toggles the mode ledger.
+        """
+
+        modes: list[int] = []
+        for token in parameters.split(";"):
+            if ":" in token or not token.isdigit():
+                continue
+            try:
+                modes.append(int(token))
+            except ValueError:
+                continue
+        return modes
 
     def _enter_alt_screen(self) -> None:
         if self._primary_buffer is None:
@@ -790,6 +836,21 @@ def _signal_process_group(pid: int, sig: int) -> bool:
         return False
 
 
+def _leads_dedicated_group(pid: int) -> bool:
+    """Return whether `pid` leads its own process group.
+
+    `os.getpgid` fails once the leader has been reaped. A group that still carries the leader's
+    pid then proves the group was dedicated to it, so its surviving members stay reapable.
+    """
+
+    try:
+        return os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return _process_group_alive(pid)
+    except OSError:
+        return False
+
+
 @dataclass
 class PtySession:
     process: subprocess.Popen[bytes]
@@ -800,6 +861,10 @@ class PtySession:
     master_closed: bool = False
     forced_termination: bool = False
     process_group_reaped: bool = True
+    # Whether the child leads its own process group (`start_new_session=True`). Unknown (`None`)
+    # until `launch()` or the first `close()` settles it; a dedicated group is the only one
+    # `close()` may reap as a whole.
+    dedicated_group: bool | None = None
     record_cast: bool = False
     started_monotonic: float = field(default_factory=time.monotonic)
     cast_events: list[tuple[float, str, str]] = field(default_factory=list)
@@ -840,6 +905,7 @@ class PtySession:
             master_fd,
             TerminalScreen(columns, rows),
             record_cast=record_cast,
+            dedicated_group=True,
         )
 
     def drain(self) -> None:
@@ -1078,11 +1144,11 @@ class PtySession:
 
     def close(self) -> None:
         pid = self.process.pid
-        dedicated_group = False
-        try:
-            dedicated_group = os.getpgid(pid) == pid
-        except (ProcessLookupError, OSError):
-            dedicated_group = False
+        # Settle group ownership before anything reaps the leader: `os.getpgid` fails once the
+        # leader is gone, and a clean exit must not shield descendants left in its group.
+        if self.dedicated_group is None:
+            self.dedicated_group = _leads_dedicated_group(pid)
+        dedicated_group = self.dedicated_group
 
         if self.process.poll() is None:
             self.forced_termination = True
@@ -1097,7 +1163,8 @@ class PtySession:
                     self.process.kill()
                 self.process.wait()
 
-        # Reap any lingering descendants that survived inside the child's session.
+        # Reap any lingering descendants that survived inside the child's dedicated group,
+        # whether the leader was forced to exit or exited cleanly and was already reaped.
         if dedicated_group and _process_group_alive(pid):
             self.forced_termination = True
             try:
@@ -1108,6 +1175,7 @@ class PtySession:
             while _process_group_alive(pid) and time.monotonic() < deadline:
                 self.drain()
                 time.sleep(0.02)
+        # Truthful receipt: a dedicated group that outlives the SIGKILL wait is reported as such.
         self.process_group_reaped = (not dedicated_group) or (not _process_group_alive(pid))
 
         self.drain()

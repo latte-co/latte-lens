@@ -358,13 +358,30 @@ def render_screen_html(
 """
 
 
+MISSING_CHROME_MESSAGE = (
+    "Headless Chrome/Chromium was not found for --export-png; set LATTE_TERM_CHROME_BIN "
+    "or LATTELENS_CHROME_BIN, or use --export-svg for zero-dependency vector export"
+)
+
+# Environment overrides checked in order; mirrors `find_chrome_binary` in the Rust
+# `latte-term-test` crate so both harnesses resolve the same browser.
+CHROME_BIN_ENVIRONMENT_KEYS = ("LATTE_TERM_CHROME_BIN", "LATTELENS_CHROME_BIN")
+
+# Upper bound on one Headless Chrome capture. A wedged browser is killed rather than
+# blocking a documentation or demo export forever.
+CHROME_TIMEOUT_SECONDS = 30.0
+
+
 def find_chrome_binary(override: str | None = None) -> Path | None:
+    """Locate Chrome/Chromium: explicit override, then environment overrides, then defaults."""
+
     candidates: list[str] = []
     if override:
         candidates.append(override)
-    env_override = os.environ.get("LATTELENS_CHROME_BIN")
-    if env_override:
-        candidates.append(env_override)
+    for environment_key in CHROME_BIN_ENVIRONMENT_KEYS:
+        env_override = os.environ.get(environment_key)
+        if env_override:
+            candidates.append(env_override)
     candidates.extend(
         [
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
@@ -391,15 +408,17 @@ def render_screen_png(
     window_chrome: bool = True,
     title: str | None = None,
     device_scale_factor: int = 2,
+    timeout: float = CHROME_TIMEOUT_SECONDS,
 ) -> Path:
-    """Export a TerminalScreen to a Retina PNG using isolated Headless Chrome."""
+    """Export a TerminalScreen to a Retina PNG using isolated Headless Chrome.
+
+    Raises `RuntimeError` when no browser is available or the capture fails, and
+    `subprocess.TimeoutExpired` when the browser has not exited after `timeout` seconds.
+    """
 
     chrome = find_chrome_binary(chrome_binary)
     if chrome is None:
-        raise RuntimeError(
-            "Headless Chrome/Chromium was not found for --export-png; "
-            "set LATTELENS_CHROME_BIN or use --export-svg for zero-dependency vector export"
-        )
+        raise RuntimeError(MISSING_CHROME_MESSAGE)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     # Approximate viewport bounds tightly around the rendered grid + frame.
     cell_px = 8.43
@@ -440,7 +459,7 @@ def render_screen_png(
             check=False,
             capture_output=True,
             text=True,
-            timeout=30,
+            timeout=timeout,
         )
         if completed.returncode != 0 or not output_path.is_file():
             raise RuntimeError(
