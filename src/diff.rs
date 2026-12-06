@@ -1,5 +1,5 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum DiffLineKind {
+pub enum DiffLineKind {
     Metadata,
     Hunk,
     Context,
@@ -9,13 +9,13 @@ pub(crate) enum DiffLineKind {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DiffLineAnnotation {
+pub struct DiffLineAnnotation {
     pub kind: DiffLineKind,
     pub old_line: Option<usize>,
     pub new_line: Option<usize>,
 }
 
-pub(crate) fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
+pub fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
     let mut old_line = None;
     let mut new_line = None;
     lines
@@ -59,7 +59,7 @@ pub(crate) fn annotate_diff(lines: &[String]) -> Vec<DiffLineAnnotation> {
         .collect()
 }
 
-pub(crate) fn line_number_width(annotations: &[DiffLineAnnotation]) -> usize {
+pub fn line_number_width(annotations: &[DiffLineAnnotation]) -> usize {
     annotations
         .iter()
         .flat_map(|annotation| [annotation.old_line, annotation.new_line])

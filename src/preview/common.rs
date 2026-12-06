@@ -60,6 +60,7 @@ pub(super) enum ProbeFormat {
     Unknown,
 }
 
+#[cfg(feature = "rich-media")]
 pub(super) fn probe_format(bytes: &[u8]) -> ProbeFormat {
     if bytes.starts_with(b"%PDF-") {
         return ProbeFormat::Supported(CommonFormat::Pdf);
