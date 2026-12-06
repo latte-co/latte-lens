@@ -71,7 +71,7 @@ Rust `export_screen_png` runs Headless Chrome with a bounded timeout, percent-en
 Supported presets across both Rust (`ThemePreset`) and Python (`--theme-preset`):
 
 - `latte-dark` (default): `#1e1e1e` / `#d4d4d4` (`src/theme.rs`)
-- `latte-tui`: `#181818` / `#ececec` (shared Latte TUI editorial palette)
+- `latte-tui`: `#181818` / `#ececec` (Latte Co shared TUI palette)
 - `continue-dark`: `#161514` / `#f2f0ec` (Continue desktop terminal)
 
 ## 3. CI and Build Wiring

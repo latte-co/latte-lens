@@ -1,312 +1,347 @@
-# Tab Shell 重构设计
+# Tab Shell Architecture Design
 
-状态：设计中。本文定义 Latte Lens 从"单投影 + 单内容"外壳迁移到"一切皆 tab"外壳的
-目标模型、数据归属、渲染与输入路由、快捷键迁移、分阶段实施与测试门禁。终端 PTY、
-Agent 发送链路、浏览器/阅读视图属于后续独立设计，不在本文范围内。
+Status: Implemented (Phase 1–2 landed; `Search` tabs currently bridge to the centered workspace text search popup, and the default tree docks on the right with `Ctrl+B` collapse)
 
-## 1. 概述
+This document defines the architecture for migrating Latte Lens from its
+original single-projection/single-content shell to a tab-based workspace shell:
+target data model, state ownership, rendering and input routing, shortcut
+evolution, phased delivery, and test gates. Terminal PTY tabs, outbound agent
+sending (separately implemented in [send-to-agent.md](./send-to-agent.md)), and
+browser/reader views remain outside the scope of this document.
 
-当前外壳是"左树右内容"的单投影结构：`TreeScope`（AllFiles / GitChanges / Agents）
-切换左窗格投影，右窗格永远只有一份内容状态。目标外壳是 **tab 化的情境容器**：
+## 1. Overview
 
-- 一个 tab = [投影列表 | 内容窗格] 的完整情境，拥有自己的选择、展开、滚动与内容状态。
-- tab 栏常驻顶部，「+」菜单是唯一的 tab 工厂，⌘P 风格面板是 tab 切换与文件打开的主路径。
-- 投影类型即 tab 类型：Files（工作区树）、Review（Git 变更）、Search（查询结果）、
-  Chat（Agent 会话观察，特性门控）。Terminal / Browser 不在本期。
-- 全局共享数据集与后台 runtime 不上 tab；tab 只持有"视图状态 + 内容状态"。
+The legacy shell used a single tree / content layout: `TreeScope`
+(`AllFiles` / `GitChanges` / `Agents`) switched the tree-pane projection while
+the content pane held only one content state. The tab shell turns each context
+into an independent tab container (with the tree sidebar defaulting to the right
+side via `TreeSide::Right`, collapsible via `Ctrl+B`, and dockable left or
+right in `~/.latte/lens/state/layout.json`):
 
-设计原则：tab 是情境的唯一组织维度；凡是想"切换"的视图，都必须能以 tab 形式并行留着。
+- One tab encapsulates a `[content pane | tree projection]` (or `[tree | content]`
+  when left-docked) context with its own `ListState`, `FilesProjection`, optional
+  per-tab `panel_width`, and `ContentState`.
+- A persistent tab bar sits at the top, the `+` menu (`Ctrl+N`) serves as the
+  tab factory, and the `⌘P` palette (`Ctrl+P`) provides fast tab switching and
+  file opening.
+- Projection kinds map to tab kinds: `Files` (workspace tree, including
+  re-rooted, single-file, and detached preview views), `Review` (Git changes),
+  `Search` (currently opens the workspace text search popup bridge), and `Chat`
+  (feature-gated read-only Agent session observation). Terminal and Browser tabs
+  are out of scope here.
+- Shared workspace datasets and background runtimes remain global singletons;
+  tabs own only per-context view and content state.
 
-## 2. 不可破坏的产品边界
+Design principle: tabs are the primary unit of context organization—any view a
+user wants to switch between can remain open side by side as its own tab.
 
-1. 只读产品边界不变：tab 化本身不引入任何写操作。Terminal tab 与 Agent 发送链路是
-   写/执行面，必须各自走独立设计与边界评审，不得搭车进入本重构。
-2. 后台 runtime 模型不变：文件系统/Git/Preview 的 `WorkerRuntime`、`SearchRuntime`、
-   `NavigationRuntime`、`AgentRuntime` 保持全局单例；tab 通过 generation/epoch 路由
-   请求与拒绝过期结果，不新建每 tab 线程。
-3. 有界遍历与非阻塞语义不变：50,000 条目上限、两层初始扫描、懒展开、搜索取消、
-   stale generation 拒绝，全部保持。
-4. 渲染函数不读文件、不查 PATH、不启动进程、不等锁；前景色样式约定不变。
-5. 质量门禁只升不降：UT 93%（Q1 直接责任面）、生产 PTY E2E 85%、Agent Core 80%；
-   Files 与 Git Changes 用户旅程保持阻塞级生产二进制 E2E 覆盖（迁移为 tab 流程）。
-6. canonical keymap 以 `docs/design/keyboard-shortcuts.md` 为唯一事实来源；任何键位
-   变更必须同 PR 更新该文档、README controls 表与 footer help text。
-7. 不要求 Nerd Font；tab 标题与图标使用普通 Unicode/ASCII 并做宽度兜底。
+## 2. Non-Negotiable Product Boundaries
 
-## 3. 当前实现基线
+1. **Read-only product boundary**: tabbing introduces no repository write paths.
+   Interactive terminals and outbound write surfaces require separate designs
+   and safety reviews.
+2. **Background runtime model unchanged**: `WorkerRuntime`, `SearchRuntime`,
+   `NavigationRuntime`, and `AgentRuntime` remain global singletons; tabs route
+   requests and reject stale completions via generation/epoch counters rather
+   than spawning per-tab threads.
+3. **Bounded, non-blocking traversal unchanged**: the 50,000-entry cap,
+   two-level startup scan, lazy directory expansion, cancellable search, and
+   stale-generation guards all remain intact.
+4. **Pure rendering**: rendering functions perform no file I/O, PATH lookups,
+   process spawns, or blocking locks, and preserve foreground-only styling.
+5. **Coverage and E2E floors never regress**: UT >= 93% (Q1 direct surface),
+   production PTY E2E >= 85%, Agent Core >= 80%; Files and Git Changes user
+   journeys remain blocking production-binary E2E gates.
+6. **Canonical keymap discipline**: `docs/design/keyboard-shortcuts.md` remains
+   the single source of truth; shortcut changes update that document,
+   `docs/usage.md` controls, and footer help text in lockstep.
+7. **No Nerd Font requirement**: tab titles and icons use standard
+   Unicode/ASCII glyphs with safe width truncation.
 
-重构必须从下列真实 seam 接入，而不是另建一套并行状态机。
+## 3. Pre-Refactor Baseline Seams
 
-### 3.1 App 是约 100 个字段的单体（`src/app.rs:679-789`）
+The refactor anchored directly onto existing seams in `src/app.rs` and
+`src/ui.rs` rather than inventing a parallel state machine:
 
-- 内容状态是一个扁平字段簇：`content_lines` / `content_highlights` / `content_scroll` /
-  `content_horizontal_scroll` / `content_selection` / `content_mode` / `content_provider` /
-  `content_preview_kind` / `content_source_target` / `content_show_line_numbers` /
-  `content_diff_lines` / `content_identity` / `content_fold_source` / `content_fold_regions` /
-  `content_structure` / `content_collapsed_folds` / `content_cursor_line` /
-  `content_successful` / `content_projection_width`（`app.rs:689-709`）。
-  该簇已由 `reset_content`（`app.rs:6546-6570`）整体清空、由
-  `apply_content_completion`（`app.rs:6340-6419`）整体填充——天然的结构体边界。
-- `fold_cache: VecDeque<(ContentIdentity, HashSet<FoldAnchor>)>`（`app.rs:710`）已按
-  文档身份做键，保持全局共享。
-- 每投影状态已手工存在两份：`all_files_selection` / `git_changes_selection`
-  （`app.rs:723-724`）、`all_files_expansion` / `git_changes_expansion`
-  （`app.rs:729,733`）、`visible_rows` / `git_rows` 等渲染数据集（`app.rs:737-742`）。
-  tab 化是把这套"按字段名区分投影"的模式一般化。
-- `SearchState.restore`（`app.rs:256-295`）已经是打开搜索时捕获的
-  树+内容+导航完整快照；App 另有 suspend-resume 快照（`app.rs:1775, 2720`）。
-  tab 的挂起/恢复复用同一快照模式。
-- popup 是 `Option` 字段，层级靠前缀存在性判定：`navigation_picker`（`app.rs:786`，
-  最高）、`preview_find`（`app.rs:753`）、`search`（`app.rs:750`）。
-  「+」菜单与 ⌘P 面板是这一模式的两个新全局 popup。
-- 全局共享数据集保持全局：`all_entries` / `changed_entries`（`app.rs:682-683`）、
-  `repo_graph`（`app.rs:722`）、`repo` / `branch` / 计数（`app.rs:681, 711-716`）、
-  `tree_epoch`（`app.rs:732`）、四个 runtime（`app.rs:744, 749, 775, 780`）、
-  `ui_regions`（`app.rs:718`）。
+### 3.1 Content and Projection Field Clusters in `App`
 
-### 3.2 投影切换机制已存在
+- **Content cluster**: `content_lines`, `content_highlights`, `content_scroll`,
+  `content_horizontal_scroll`, `content_selection`, `content_mode`,
+  `content_provider`, `content_preview_kind`, `content_source_target`,
+  `content_show_line_numbers`, `content_diff_lines`, `content_identity`,
+  `content_fold_source`, `content_fold_regions`, `content_structure`,
+  `content_collapsed_folds`, `content_cursor_line`, `content_successful`, and
+  `content_projection_width` were already cleared as a unit by `reset_content`
+  and populated as a unit by `apply_content_completion`—forming a natural
+  `ContentState` struct boundary.
+- **`fold_cache`**: `VecDeque<(ContentIdentity, HashSet<FoldAnchor>)>` was
+  already keyed by document identity and stays globally shared across tabs.
+- **Per-projection fields**: `all_files_selection` / `git_changes_selection`,
+  `all_files_expansion` / `git_changes_expansion`, and rendered row vectors
+  (`visible_rows`, `git_rows`) were generalized from named field pairs into
+  per-tab projection state.
+- **Snapshot/restore pattern**: `SearchState.restore` and suspend-resume
+  snapshots already demonstrated clean tree + content + navigation state
+  isolation.
+- **Layered popups**: `Option` fields checked in precedence order
+  (`navigation_picker` > `preview_find` > `search`); the `+` new-tab menu and
+  `⌘P` palette extend the same pattern as global popups.
+- **Global shared datasets**: `all_entries`, `changed_entries`, `repo_graph`,
+  repo/branch/count metadata, `tree_epoch`, the four background runtimes, and
+  `ui_regions` remain global.
 
-`TreeScope`（`app.rs:108-115`）+ `set_tree_scope`（`app.rs:3418-3464`）+
-`apply_tree_scope`（`app.rs:3466-3496`）：保存外发投影选择 → 重置 `tree_state` →
-重建可见行 → 恢复内发投影选择 → 进入 GitChanges 时强制 refresh。tab 切换吸收这套
-逻辑，`TreeScope` 与 scope tabs 渲染（`ui.rs:453-489`）随之删除。
+### 3.2 Projection Switching Mechanics
 
-### 3.3 输入与渲染路由
+Legacy `TreeScope` switching saved outgoing projection selection, reset
+`tree_state`, rebuilt visible rows, restored incoming selection, and triggered
+a refresh when entering Git Changes. Tab switching absorbed this lifecycle.
 
-- 键分派顺序（`handle_key`，`app.rs:1589-1723`）：navigation picker → 复制键 →
-  preview find → search popup → 全局 `q`/`Esc` → 全局快捷键 → 按 `focused_pane`
-  分派（ScopeTabs/Tree/Content，`app.rs:3537-3618`）。
-- 渲染（`ui::draw`，`ui.rs:120-180`）：header(2) / body / footer(1)；body 横向切
-  左树窗格 + 1 列分隔 + 右内容；命中盒由 `regions()`（`ui.rs:204-297`）每帧重建，
-  存 `UiRegions`（`app.rs:597-629`）。
-- 鼠标（`handle_mouse`，`app.rs:2804-2960`）与键同构：popup 优先，然后基础层按
-  region 命中。
+### 3.3 Input and Render Routing
 
-### 3.4 Agent 观察层是只读的，且已有现成投影行模型
+- **Key dispatch (`handle_key`)**: global popups -> copy keys -> per-tab popups
+  (`navigation_picker`, `preview_find`) -> search popup -> global `q`/`Esc` and
+  global tab/view commands -> focused-pane handlers.
+- **Rendering (`ui::draw`)**: top bar / header / body / footer; `regions()`
+  rebuilds mouse hitboxes every frame into `UiRegions`.
+- **Mouse dispatch (`handle_mouse`)**: isomorphic to keyboard precedence—active
+  popups first, then base-layer hitboxes.
 
-`AgentViewState`（`agent/state.rs:134-142`）持有
-`BoundedVec<AgentViewSession, MAX_VIEW_SESSIONS=256>`；`AgentViewSession`
-（`state.rs:60-86`）携带会话键、subject、生命周期、活动状态、freshness、
-changes/artifacts/turns 计数——可直接作为 Chat tab 的投影行。
-`ObservationProvider`（`agent/provider.rs:178-215`）**有意只提供
-discover/probe/snapshot/next_event**，没有 start/send/focus/resume；发送链路不存在，
-本期不建。
+### 3.4 Read-Only Agent Observation Projection
 
-## 4. 目标数据模型
+`AgentViewState` holds `BoundedVec<AgentViewSession, MAX_VIEW_SESSIONS=256>`,
+where each `AgentViewSession` carries session key, subject, lifecycle, activity,
+freshness, and change/artifact/turn counters—serving directly as projection
+rows for `Chat` tabs. `ObservationProvider` intentionally exposes only
+read-only `discover`/`probe`/`snapshot`/`next_event` methods.
 
-### 4.1 Tab 身份与类型
+## 4. Implemented Data Model
+
+### 4.1 Tab Identity and Kind
 
 ```rust
-pub(crate) struct TabId(u64);
+pub struct TabId(u64);
 
-pub(crate) enum TabKind {
+pub enum TabKind {
     Files,
     Review,
     Search,
-    Chat, // feature = "agent-observability"
+    #[cfg(feature = "agent-observability")]
+    Chat,
 }
 ```
 
-`TabId` 由 App 单调分配，不复用。tab 标题按类型与情境自动生成
-（`files`、`review · main`、`search · <query>`、`chat · <session subject>`），
-用户不可重命名（本期）。
+`TabId` is monotonically allocated by `App` and never reused. Tab titles are
+derived automatically from kind and context: `Files` tabs display the workspace
+root directory name (or re-rooted directory / single-file / detached-file name),
+while `Review`, `Search`, and `Chat` tabs use their kind labels (`"Review"`,
+`"Search"`, `"Chat"`). Manual renaming is not part of this design.
 
-### 4.2 Tab 结构
+### 4.2 Tab Structure
 
 ```rust
-pub(crate) struct Tab {
-    id: TabId,
-    kind: TabKind,
-    title: String,
-    // 投影（左窗格）
-    tree_state: ListState,
-    projection: ProjectionState,
-    panel_width: u16,
-    // 内容（右窗格）
-    content: ContentState,
-    preview_find: Option<PreviewFindState>,
-    // 每 tab 模态
-    navigation_picker: Option<NavigationPickerState>,
+pub struct Tab {
+    pub id: TabId,
+    pub kind: TabKind,
+    pub title: String,
+    pub tree_state: ListState,
+    pub panel_width: Option<u16>,
+    pub projection: ProjectionState,
+    pub content: ContentState,
 }
 
-pub(crate) enum ProjectionState {
-    Files {
-        selection: Option<PathBuf>,
-        expansion: HashMap<PathBuf, bool>,
-        visible_rows: Vec<FileEntry>,
-        truncated: bool,
-    },
-    Review {
-        selection: Option<GitRowIdentity>,
-        expansion: HashMap<GitRowIdentity, bool>,
-        visible_rows: Vec<GitTreeRow>,
-    },
-    Search {
-        query: String,
-        mode: SearchMode,
-        results: Vec<SearchResult>,
-        list_state: ListState,
-        generation: u64,
-    },
-    Chat {
-        selection: Option<SessionKey>,
-    },
+pub enum ProjectionState {
+    Files(FilesProjection),
+}
+
+pub struct FilesProjection {
+    pub selection: Option<PathBuf>,
+    pub expansion: HashMap<PathBuf, bool>,
+    pub visible_rows: Vec<FileEntry>,
+    pub visible_changed_entries: Vec<FileEntry>,
+    pub truncated: bool,
+    pub view_root: Option<PathBuf>,
+    pub single_file: Option<PathBuf>,
+    pub detached_file: Option<PathBuf>,
+    pub view_root_is_project: bool,
 }
 ```
 
-`ContentState` 是 §3.1 内容字段簇的整体提取，构造一个 `ContentState::default()`
-等价于今天的 `reset_content`。`navigation_caret` / `navigation_hover_highlight` /
-`navigation_target_highlight`（`app.rs:788-790`）随内容渲染走，归入 `ContentState`。
+`ContentState` encapsulates the content field cluster from §3.1 together with
+`edit: Option<EditSession>`, `navigation_caret`, `navigation_hover_highlight`,
+and `navigation_target_highlight` so `ContentState::default()` replaces ad-hoc
+field resets. `Review`, `Search`, and `Chat` tabs share `Tab` and `ContentState`
+while continuing to project global `git_changes_*` / `visible_git_rows`,
+`search`, and `agent_selection` / `agent_view` state on `App` (with
+`open_tab(TabKind::Search)` bridging directly to the global text-search popup
+until dedicated per-tab search projections are split out).
 
-### 4.3 状态归属总表
+### 4.3 State Ownership Matrix
 
-| 状态 | 归属 | 理由 |
+| State | Owner | Rationale |
 | --- | --- | --- |
-| 内容字段簇、preview find、每 tab 导航高亮 | `Tab.content` | 右窗格是 tab 的内容 |
-| 树选择/展开/可见行/`ListState`/面板宽度 | `Tab.projection` | 左窗格是 tab 的投影 |
-| navigation picker | `Tab` | 预览与跳转都作用于本 tab 内容 |
-| `fold_cache` | 全局 | 已按 `ContentIdentity` 键控，跨 tab 共享 |
-| `all_entries` / `changed_entries` / `repo_graph` / repo 状态 / `tree_epoch` | 全局 | 规范扫描结果，所有 tab 共用 |
-| 四个 runtime 与 generation 槽 | 全局 | 线程模型不变（边界 2） |
-| 导航历史 back/forward | 全局 | 按内容身份键控，跨 tab 连续 |
-| LSP source / document 版本 | 全局 | LSP 会话按工作区共享 |
-| Agent runtime/state/view | 全局 | Chat tab 是全局观察状态的一个视图 |
-| 搜索 runtime | 全局；Search tab 持有 query/结果/generation | worker 单例不变 |
-| `ui_regions` / 主题 / 配置 / 剪贴板状态 / quit 确认 | 全局 | 外壳级状态 |
-| 「+」菜单 / ⌘P 面板 | 全局 popup | 作用于 tab 集合本身 |
+| Content field cluster, `edit: Option<EditSession>`, per-tab nav highlights | `Tab.content` | Content pane belongs to the tab |
+| `FilesProjection` (`selection`, `expansion`, `visible_rows`, `view_root`, `single_file`, `detached_file`), `tree_state`, `panel_width: Option<u16>` | `Tab` | Per-tab file-tree projection and divider override |
+| `git_changes_selection`, `git_changes_expansion`, `git_rows`, `visible_git_rows`, `agent_selection` | Global (`App`) | Shared across `Review` / `Chat` views synced through `tree_scope` |
+| `preview_find`, `navigation_picker`, `search`, `send_to_agent`, `tree_context_menu` | Global (`App`) | Active modal overlays bound to the active tab and cleared/invalidated on switch |
+| `fold_cache` | Global | Keyed by `ContentIdentity`; shared across tabs |
+| `all_entries`, `changed_entries`, `repo_graph`, repo status, `tree_epoch` | Global | Canonical scan data shared by all tabs |
+| Four runtimes and generation slots | Global | Preserves singleton worker model (Boundary 2) |
+| Navigation history (back/forward) | Global | Keyed by content identity for continuous cross-tab history |
+| LSP sources and document versions | Global | LSP sessions are workspace-scoped |
+| Agent runtime/state/view | Global | `Chat` tab projects the global observation state |
+| `ui_regions`, `tree_side`, `tree_hidden`, theme, config, clipboard status, quit confirmation | Global | Shell-level UI and persisted layout state |
+| `+` new-tab menu / `⌘P` palette | Global popup | Operates across the workspace and tab collection |
 
-### 4.4 App 新外壳字段
+### 4.4 App Shell Fields
 
 ```rust
 tabs: Vec<Tab>,
 active_tab: TabId,
 next_tab_id: u64,
-new_tab_menu: Option<NewTabMenuState>,   // 「+」下拉
-tab_palette: Option<TabPaletteState>,    // ⌘P 面板
+new_tab_menu: Option<NewTabMenuState>, // "+" dropdown
+tab_palette: Option<TabPaletteState>,  // ⌘P palette
 ```
 
-软上限 `MAX_OPEN_TABS = 16`：到达上限时「+」菜单仍可打开但提交被拒并提示关闭
-或用 ⌘P 切换；不静默丢弃。
+A soft limit (`MAX_OPEN_TABS = 16`) guards resource growth: when reached, the
+`+` menu still opens, but creating another tab is declined with a message
+prompting the user to close a tab or switch via `⌘P` rather than silently
+evicting tabs.
 
-## 5. 渲染与输入路由
+## 5. Rendering and Input Routing
 
-### 5.1 布局
+### 5.1 Layout
 
+```text
+tab_bar(1)   <- tab titles + "+" button
+header(1)    <- compact repo/branch/refresh bar
+body         <- [content pane | 1-col divider | tree pane] (default right-docked; collapsible via Ctrl+B)
+footer(1)    <- status and context-aware help bar
 ```
-tab_bar(1)   ← tab 标题序列 + 「+」
-header(1)    ← 现有 repo/branch/refresh 行（draw_header 收窄为 1 行）
-body         ← [投影窗格 | 1 列分隔 | 内容窗格]，全部取自 active tab
-footer(1)    ← 现有状态/帮助行
-```
 
-总 chrome 行数与今天一致（3 行）。tab 栏复用 `draw_scope_tabs`（`ui.rs:453-489`）
-的 span 行 + 每 tab `Rect` 命中盒模式；不引入 `ratatui::widgets::Tabs`。
-投影/内容窗格的绘制函数（`draw_tree` `ui.rs:1062`、`draw_content` `ui.rs:1631`）
-改为接收 `&Tab`，函数体不变。
+Total chrome stays at 3 lines. The tab bar uses inline spans plus per-tab
+`Rect` hitboxes rather than `ratatui::widgets::Tabs`. Projection and content
+drawing functions accept the active `&Tab` without altering their core rendering
+logic.
 
-### 5.2 模态层级（新）
+### 5.2 Modal Precedence
 
-1. `new_tab_menu`（全局，锚定「+」下方的小 popup，5 行模板列表 + 快捷键提示）
-2. `tab_palette`（全局，居中，复用 navigation picker 的 Clear+边框+列表布局）
-3. 复制键
-4. active tab 的 `navigation_picker`
-5. active tab 的 `preview_find`
-6. 基础层（tab 栏 / 投影 / 内容）
+1. `new_tab_menu` (global, anchored below `+`, listing tab templates and hints)
+2. `tab_palette` (global, centered Clear + bordered list layout)
+3. Copy keys
+4. Active tab's `navigation_picker`
+5. Active tab's `preview_find` (and active search popup when open)
+6. Base layer (tab bar / projection / content)
 
-渲染顺序与之一致：基础层 → tab 模态 → 全局模态，各自 `dim_underlay`
-（`ui.rs:182-190`）。`UiRegions` 增加 `tab_bar: Vec<Rect>`、`new_tab_button: Rect`、
-`new_tab_menu`、`tab_palette` 字段。
+Render order mirrors precedence—base layer, then per-tab modals, then global
+modals—each dimming the underlay via `dim_underlay`. `UiRegions` tracks
+`tab_bar: Vec<Rect>`, `new_tab_button: Rect`, `new_tab_menu`, and
+`tab_palette`.
 
-### 5.3 键分派（新）
+### 5.3 Key Dispatch Order
 
-`handle_key` 新顺序：
+1. `new_tab_menu`: arrow selection, mnemonic letter, `Esc` close, `Enter` create
+2. `tab_palette`: live filter input, `↑`/`↓`, `Enter` (switch tab or open file),
+   `Esc`
+3. Copy keys
+4. Active tab's `navigation_picker` / `preview_find` and retained search popups
+5. Global tab commands (`Ctrl+P`, `Ctrl+N`, `Ctrl+W`, `Tab`/`Shift+Tab`,
+   `1`–`9`)
+6. Active tab's focused pane (`handle_tree_key` / `handle_content_key`)
 
-1. `new_tab_menu` → 方向键选择 / 字母助记 / Esc 关闭 / Enter 提交
-2. `tab_palette` → 输入过滤 / 上下 / Enter（切换或打开文件）/ Esc
-3. 复制键（现状不变）
-4. active tab 的 `navigation_picker` / `preview_find`（现状不变）
-5. 全局 tab 命令（见 §6）
-6. 按 active tab 的 `focused_pane` 分派到现有 `handle_tree_key` /
-   `handle_content_key`（参数化 `&mut Tab`）
+### 5.4 `⌘P` Palette Data Sources
 
-### 5.4 ⌘P 面板的数据源
+Palette entries combine open tabs (switch on accept) and workspace files (open
+in the active `Files` tab, or create one if none exists). File candidates reuse
+`recent_files` and the workspace file-search index, while the palette UI reuses
+the grouped list and preview patterns from `NavigationPickerState`.
 
-面板条目 = 打开的 tab（切换）+ 工作区文件（在 active Files tab 打开，无 Files tab
-时新建一个）。文件侧复用现有 `recent_files`（`app.rs:756`）与文件搜索索引
-（`rebuild_file_search_results`，`app.rs:2344-2418`）。面板状态机复用
-`NavigationPickerState` 的分组/可见行/预览模式。
+## 6. Shortcut Migration (Landed vs. Original Draft)
 
-## 6. 快捷键迁移
+Canonical keymap changes (synchronized in `docs/design/keyboard-shortcuts.md`):
 
-canonical keymap 变更（同 PR 更新 `docs/design/keyboard-shortcuts.md`）：
-
-| 键 | 今天 | 迁移后 |
+| Key | Pre-Tab Behavior | Landed Tab Shell Behavior |
 | --- | --- | --- |
-| `Ctrl+P` | 文件搜索 popup | ⌘P 面板（tab 切换 + 文件打开） |
-| `Ctrl+T` / `Ctrl+Shift+F` | 工作区文本搜索 popup | 新建/聚焦 Search tab |
-| `Ctrl+F` | Preview find | 不变（每 tab） |
-| `Tab` / `Shift+Tab` | 循环 scope | 循环 tab |
-| `1` / `2` / `3` | 选 scope | 切到第 N 个 tab（`1`-`9`） |
-| `Ctrl+W` | （无） | 关闭 active tab（最后一个 tab 不可关） |
-| `Alt+1..9` | （无） | 跳第 N 个 tab（与 `1-9` 等价，供已习惯 IDE 者） |
+| `Ctrl+P` | File search popup | `⌘P` palette (tab switching + file opening) |
+| `Ctrl+N` | *(none)* | `+` new-tab menu (`Files` / `Review` / `Search` / `Chat`) |
+| `Ctrl+W` | *(none)* | Close active tab (last tab cannot be closed) |
+| `Tab` / `Shift+Tab` | Cycle scope | Cycle open tabs |
+| `1`–`9` | `1`/`2`/`3` selected scope | Switch directly to the Nth open tab |
+| `Ctrl+F` | Preview find | Unchanged (per-tab) |
+| `/` | File search popup | Retained as the centered File search popup alongside `⌘P` and `Search` tabs |
+| `Ctrl+Shift+F` / `Ctrl+T` | Workspace text search popup | Retained as the centered Workspace Text search popup alongside `Search` tabs |
 
-删除项：居中的文件/文本搜索 popup（`draw_search_popup` `ui.rs:503-683` 及其
-`SearchState` 会话 machinery）；其快照/恢复模式由 tab 挂起/恢复继承。
-`Ctrl+W` 需在目标终端矩阵验证上报可靠性；若不稳定，fallback 为 tab 栏聚焦时的 `x`。
+**Deviation from original draft**: the initial draft proposed replacing the
+centered File (`/`) and Workspace Text (`Ctrl+Shift+F` / `Ctrl+T`) search
+popups with standalone per-tab search projections. During implementation, both
+centered search popups were intentionally retained, and opening a `Search` tab
+via `Ctrl+N` / `+` currently bridges directly to the workspace text search popup
+while moving dedicated search projections into `ProjectionState` remains future
+follow-up work. `Alt+1..9` was not added to the canonical keymap (`1`–`9`
+handles direct tab switching).
 
-## 7. 分阶段实施
+## 7. Phased Delivery Status
 
-### Phase 1 — 内容状态提取与单 tab 外壳（纯重构，行为不变）
+### Phase 1 — Content State Extraction and Single-Tab Shell (Landed)
 
-1. 把 §3.1 内容字段簇提取为 `ContentState`，`reset_content` /
-   `apply_content_completion` / `request_content_with_review_path` 改为操作
-   `&mut ContentState`。机械移动，编译与现有测试兜底。
-2. 引入 `Tab` / `TabId` / `TabKind`，App 持有 `tabs: Vec<Tab>` 与 `active_tab`；
-   启动时恰好创建一个 Files tab。投影侧先只迁移 Files 所需字段。
-3. tab 栏渲染（一个 tab + 「+」按钮，「+」暂不响应或仅响应 Files 模板）。
-4. 验收：`make ci` 全绿；`app_tui_integration.rs`（4622 行）不改一行通过；
-   视觉与今天逐像素一致（TestBackend 断言）。
+1. Extracted the §3.1 content fields into `ContentState` and updated content
+   reset/apply/request methods to operate on `&mut ContentState`.
+2. Introduced `Tab`, `TabId`, and `TabKind` with `App` managing `tabs: Vec<Tab>`
+   and `active_tab`, starting with a `Files` tab.
+3. Added top tab-bar rendering (`+` button and tab strip) while keeping legacy
+   visual and integration tests green.
 
-### Phase 2 — 多 tab 与投影迁移
+### Phase 2 — Multi-Tab Shell, Projections, and E2E Gate (Landed)
 
-1. 「+」菜单（Files / Review / Search / Chat 模板）与 `MAX_OPEN_TABS` 软上限。
-2. Review tab：吸收 GitChanges 投影；删除 `TreeScope` / `set_tree_scope` /
-   `apply_tree_scope` / scope tabs 渲染与 `1`/`2` 键；进入 Review tab 时保留
-   "每次进入强制 refresh"语义（`app.rs:3447-3449`）。
-3. Chat tab（特性门控）：投影行用 `AgentViewSession`，内容窗格渲染选中会话的
-   observation 流；只读。
-4. ⌘P 面板（tab 切换 + 文件打开）与 `Ctrl+W` 关 tab。
-5. Search tab：文本搜索迁入；文件搜索并入 ⌘P；删除居中搜索 popup。
-6. 同 PR 更新 keymap 文档、README controls、footer help；suspend-resume 快照
-   覆盖 tabs。
-7. 验收：`make ci` + `make coverage` 全绿且门禁不降；Files / Git Changes 阻塞级
-   PTY E2E 旅程迁移为 tab 流程并保持阻塞级。
+1. Implemented the `+` new-tab menu (`Ctrl+N`) supporting `Files`, `Review`,
+   `Search`, and feature-gated `Chat` tabs with `MAX_OPEN_TABS` enforcement.
+2. Migrated Git Changes into `Review` tabs (preserving forced refresh on entry)
+   and Agent sessions into read-only `Chat` tabs.
+3. Implemented the `⌘P` palette (`Ctrl+P`), `Ctrl+W` tab closing, `1`–`9`
+   direct tab switching, and `Tab`/`Shift+Tab` tab cycling.
+4. Added `TabKind::Search` bridging into the centered Workspace Text search
+   popup while retaining both File (`/`) and Workspace Text (`Ctrl+Shift+F` /
+   `Ctrl+T`) popups for quick overlay queries.
+5. Synchronized `docs/design/keyboard-shortcuts.md`, `README.md`, footer help
+   text, suspend-resume snapshots, and added the dedicated `make e2e-tab-shell`
+   production PTY target alongside the blocking `files` and `git-changes`
+   journeys.
 
-### Phase 3 — 后续独立设计（本文不展开）
+### Phase 3 — Separate Future Designs (Out of Scope Here)
 
-- Terminal tab（PTY）：写/执行面，需要独立的只读边界评审与设计文档。
-- Chat 发送链路：`ObservationProvider` 有意无 send；新建协议是独立设计。
-- Browser / Reader tab。
+- **Terminal tab (PTY)**: write/execution surface requiring its own design and
+  read-only boundary review.
+- **Outbound agent sending**: landed separately as a standalone feature in
+  [send-to-agent.md](./send-to-agent.md) rather than mutating
+  `ObservationProvider`.
+- **Browser / Reader tab**: future independent design.
 
-## 8. 测试门禁
+## 8. Test Gates
 
-- Phase 1：现有测试零修改通过；新增 `ContentState` 提取的单元测试
-  （reset/apply 等价性）。
-- Phase 2：新增 TestBackend 集成测试——tab 栏渲染与命中盒、「+」菜单开合与
-  模板提交、多 tab 开关切换、**tab 间状态隔离**（切走再切回，选择/展开/滚动/
-  内容/折叠全部保留）、软上限拒绝、⌘P 过滤/切换/打开文件、Search tab 查询流。
-- 既有"scope 切换"测试改写为"tab 切换"测试，断言语义一一对应。
-- 覆盖率门：93 / 85 / 80 不降（边界 5）；Files 与 Git Changes 旅程保持阻塞级 E2E。
-- 不削弱、不删除任何时序/安全测试来让改动通过。
+- **Phase 1**: existing unit and integration tests passed with `ContentState`
+  extraction verified for reset/apply equivalence.
+- **Phase 2**: `TestBackend` integration tests cover tab-bar rendering and
+  hitboxes, `+` menu opening and template creation, multi-tab open/switch/close,
+  **per-tab state isolation** (switching away and back preserves `Files`
+  selection, expansion, scroll, content, and folds), `MAX_OPEN_TABS` rejection,
+  `⌘P` filtering/switching/file opening, and `Search` tab bridging into the
+  workspace text search popup.
+- **Production PTY E2E**: `make e2e-tab-shell` exercises tab open, switch,
+  close, and the `⌘P` palette on the production binary, complementing the
+  blocking `files` and `git-changes` journeys.
+- **Coverage floors**: 93% UT / 85% E2E / 80% Agent Core maintained without
+  weakening or deleting timing or safety tests.
 
-## 9. 开放问题
+## 9. Open Questions and Design Notes
 
-1. **导航历史归属**：本设计取全局（按内容身份键控，跨 tab 连续）。若评审认为
-   "回退"应只在本 tab 内生效，改为每 tab 一个 `VecDeque`，Phase 2 前定。
-2. **`Ctrl+W` 终端兼容性**：需在 Linux/macOS/Windows 终端矩阵验证；fallback
-   是 tab 栏聚焦时的 `x` 单键。
-3. **tab 标题溢出**：窄终端下 tab 栏截断策略（优先保活动 tab + 「+」，其余按
-   最近使用压缩），Phase 2 实现时定细节。
-4. **Search tab 与全局搜索 runtime 的 generation 路由**：多个 Search tab 并存时
-   每个 tab 自持 generation，worker 单槽合并语义不变，过期结果按 tab generation
-   拒绝——实现时需验证与现有 `search_generation`（`app.rs:754`）的衔接。
+1. **Navigation history ownership**: implemented as global (keyed by content
+   identity across tabs). Converting to per-tab `VecDeque` history remains a
+   straightforward future option if users prefer tab-scoped back/forward.
+2. **`Ctrl+W` terminal compatibility**: implemented as the canonical tab-close
+   shortcut and verified in `make e2e-tab-shell`; terminals unable to report
+   `Ctrl+W` can still close tabs via mouse controls.
+3. **Tab title overflow**: narrow terminals prioritize keeping the active tab
+   and `+` button visible while truncating or compacting inactive tab titles.
+4. **Per-tab search projections**: `TabKind::Search` currently bridges to the
+   singleton centered workspace text search popup (`App.search`); migrating
+   search queries and results into a dedicated `ProjectionState::Search` variant
+   with per-tab generations remains follow-up work.
