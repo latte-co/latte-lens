@@ -174,6 +174,10 @@ def files_navigation(context: ScenarioContext) -> None:
         ("▸ a-dir",),
         "initial collapsed all-files directory",
     )
+    session.screen.assert_no_canvas_background(
+        label="initial Files screen is strictly foreground-only"
+    )
+    session.assertions.append("initial Files screen has zero background-painted cells")
 
     # Discover the current semantic divider instead of encoding a layout/style
     # coordinate. This keeps resize behavior covered while the TUI evolves.
@@ -375,6 +379,20 @@ def image_preview_fallback(context: ScenarioContext) -> None:
         ("Terminal preview", "press o for the system default app", "▀"),
         "confirmed terminal preview uses half-block pixels",
     )
+    pixel = session.screen.find_styled("▀")
+    if (
+        pixel is None
+        or not pixel[2]
+        or pixel[2][0].fg is None
+        or pixel[2][0].fg[0] != "rgb"
+        or pixel[2][0].bg is None
+        or pixel[2][0].bg[0] != "rgb"
+    ):
+        raise E2EAssertionError(
+            "terminal_style",
+            f"expected TrueColor RGB fg and bg on half-block image pixel, got {pixel!r}",
+        )
+    session.assertions.append("half-block image preview emits TrueColor RGB fg and bg cells")
 
 
 def markdown_render_and_toggle(context: ScenarioContext) -> None:
@@ -403,6 +421,13 @@ def markdown_render_and_toggle(context: ScenarioContext) -> None:
         "m switches markdown to the rendered (typeset) view",
         absent=("# Rendered Heading", "m render"),
     )
+    heading_styled = session.screen.find_styled("Rendered Heading Alpha")
+    if heading_styled is None or not any(style.bold for style in heading_styled[2]):
+        raise E2EAssertionError(
+            "terminal_style",
+            f"expected bold SGR modifier on rendered markdown heading, got {heading_styled!r}",
+        )
+    session.assertions.append("rendered markdown heading carries bold SGR modifier")
 
     # m switches back to source.
     session.key(b"m")
@@ -2220,6 +2245,22 @@ def theme_config(context: ScenarioContext) -> None:
         ("LATTE LENS", "themed-config.rs", "caller!"),
         "partial light external theme starts with a normal Preview",
         absent=("Configuration:", "theme file", "catppuccin-mocha"),
+    )
+    session.screen.assert_no_canvas_background(
+        label="external theme preserves foreground-only canvas"
+    )
+    has_rgb_fg = any(
+        style.fg is not None and style.fg[0] == "rgb"
+        for row in session.screen.styles
+        for style in row
+    )
+    if not has_rgb_fg:
+        raise E2EAssertionError(
+            "terminal_style",
+            "expected TrueColor RGB foreground styles under COLORTERM=truecolor",
+        )
+    session.assertions.append(
+        "external truecolor theme emits RGB foreground styles with zero canvas background"
     )
 
 

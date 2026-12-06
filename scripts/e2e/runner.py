@@ -1,4 +1,4 @@
-"""Scenario orchestration, bounded JSON evidence, and cleanup receipts."""
+"""Scenario orchestration, bounded JSON evidence, visual triage, and cleanup receipts."""
 
 from __future__ import annotations
 
@@ -13,9 +13,16 @@ from typing import Iterator
 from .fixtures import ExternalIsolationOracle, ReadOnlyOracle, Sandbox
 from .scenarios import ScenarioCase, ScenarioContext
 from .terminal import E2EAssertionError, MAX_EVIDENCE_BYTES, PtySession
+from .visual import (
+    DEFAULT_THEME_PRESET,
+    get_theme_preset,
+    render_screen_png,
+    write_asciicast,
+    write_screen_svg,
+)
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCENARIO_BUDGET_SECONDS = 60.0
 SUITE_BUDGET_SECONDS = 240.0
 
@@ -74,7 +81,15 @@ def run_case(
     clipboard_mode: str,
     artifact_directory: Path | None,
     budget_seconds: float = SCENARIO_BUDGET_SECONDS,
+    *,
+    columns: int = 120,
+    rows: int = 30,
+    theme_preset: str = DEFAULT_THEME_PRESET,
+    export_svg_dir: Path | None = None,
+    export_png_dir: Path | None = None,
+    record_cast_dir: Path | None = None,
 ) -> tuple[dict[str, object], dict[str, object]]:
+    get_theme_preset(theme_preset)
     started = time.monotonic()
     sandbox = Sandbox(case.id)
     environment = sandbox.environment(clipboard_mode)
@@ -89,13 +104,21 @@ def run_case(
         "process_exited": True,
         "pty_closed": True,
         "forced_termination": False,
+        "process_group_reaped": True,
     }
     try:
         with hard_deadline(budget_seconds, case.id):
             external_oracle = ExternalIsolationOracle()
             case.fixture(sandbox.repository, environment)
             oracle = ReadOnlyOracle(sandbox.repository, environment)
-            session = PtySession.launch(binary, sandbox.repository, environment)
+            session = PtySession.launch(
+                binary,
+                sandbox.repository,
+                environment,
+                columns=columns,
+                rows=rows,
+                record_cast=record_cast_dir is not None,
+            )
             context = ScenarioContext(sandbox, session, environment, clipboard_mode, oracle)
             case.journey(context)
             session.quit_cleanly()
@@ -112,13 +135,66 @@ def run_case(
             process_receipt = session.cleanup_receipt()
         sandbox_receipt = sandbox.cleanup()
 
+    if session is not None:
+        exported_screen = session.export_screen()
+        visual_artifacts: dict[str, str] = {}
+        try:
+            if status != "passed" and artifact_directory is not None:
+                failure_svg = write_screen_svg(
+                    exported_screen,
+                    artifact_directory / f"{case.id}-failure.svg",
+                    preset=theme_preset,
+                    title=f"latte-lens · {case.id} ({failure_kind or 'failed'})",
+                )
+                visual_artifacts["failure_svg"] = str(failure_svg)
+            if export_svg_dir is not None:
+                svg_path = write_screen_svg(
+                    exported_screen,
+                    export_svg_dir / f"{case.id}.svg",
+                    preset=theme_preset,
+                    title=f"latte-lens · {case.id}",
+                )
+                visual_artifacts["svg"] = str(svg_path)
+            if export_png_dir is not None:
+                png_path = render_screen_png(
+                    exported_screen,
+                    export_png_dir / f"{case.id}.png",
+                    preset=theme_preset,
+                    title=f"latte-lens · {case.id}",
+                )
+                visual_artifacts["png"] = str(png_path)
+            if record_cast_dir is not None:
+                cast_path = write_asciicast(
+                    record_cast_dir / f"{case.id}.cast",
+                    columns,
+                    rows,
+                    session.cast_events,
+                    preset=theme_preset,
+                    title=f"latte-lens · {case.id}",
+                )
+                visual_artifacts["cast"] = str(cast_path)
+        except Exception as export_error:
+            if status == "passed":
+                status = "failed"
+                failure_kind = "visual_export"
+                failure = _bounded_message(export_error)
+            else:
+                evidence["visual_export_error"] = _bounded_message(export_error)
+        if visual_artifacts:
+            evidence["visual_artifacts"] = visual_artifacts
+
     cleanup = {
         "schema_version": SCHEMA_VERSION,
         "scenario": case.id,
         **process_receipt,
         **sandbox_receipt,
     }
-    if not cleanup["process_exited"] or not cleanup["pty_closed"] or not cleanup["sandbox_removed"]:
+    if (
+        not cleanup["process_exited"]
+        or not cleanup["pty_closed"]
+        or not cleanup["sandbox_removed"]
+        or not cleanup.get("process_group_reaped", True)
+    ):
         status = "failed"
         failure_kind = failure_kind or "cleanup"
         failure = failure or "process, PTY, or sandbox cleanup receipt is incomplete"
@@ -138,6 +214,7 @@ def run_case(
             "pty_closed": cleanup["pty_closed"],
             "sandbox_removed": cleanup["sandbox_removed"],
             "forced_termination": cleanup["forced_termination"],
+            "process_group_reaped": cleanup.get("process_group_reaped", True),
         },
     }
     if failure is not None:
@@ -159,7 +236,14 @@ def run_suite(
     *,
     scenario_budget_seconds: float = SCENARIO_BUDGET_SECONDS,
     suite_budget_seconds: float = SUITE_BUDGET_SECONDS,
+    columns: int = 120,
+    rows: int = 30,
+    theme_preset: str = DEFAULT_THEME_PRESET,
+    export_svg_dir: Path | None = None,
+    export_png_dir: Path | None = None,
+    record_cast_dir: Path | None = None,
 ) -> dict[str, object]:
+    get_theme_preset(theme_preset)
     started = time.monotonic()
     suite_deadline = started + suite_budget_seconds
     original_clipboard: bytes | None = None
@@ -180,6 +264,12 @@ def run_suite(
                 clipboard_mode,
                 artifact_directory,
                 budget_seconds=min(scenario_budget_seconds, remaining),
+                columns=columns,
+                rows=rows,
+                theme_preset=theme_preset,
+                export_svg_dir=export_svg_dir,
+                export_png_dir=export_png_dir,
+                record_cast_dir=record_cast_dir,
             )
             results.append(result)
             cleanup_receipts.append(cleanup)

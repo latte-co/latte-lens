@@ -13,15 +13,15 @@ UT_COVERAGE_MIN ?= 93
 E2E_COVERAGE_MIN ?= 85
 AGENT_COVERAGE_MIN ?= 80
 UT_COVERAGE_IGNORE_REGEX ?= (/agent/|/bin/agent_observability_harness\.rs$$|/(app|content_safety|git|main|repo_graph|runtime|tree|ui)\.rs$$)
-E2E_COVERAGE_IGNORE_REGEX ?= (/agent/|/preview/|/bin/agent_observability_harness\.rs$$|/(clipboard|content_safety|diff|git|headless|preview|repo_graph|runtime|search|system_preview|text_layout|tree)\.rs$$)
-AGENT_COVERAGE_IGNORE_REGEX ?= /src/(app|clipboard|content_safety|diff|folding|git|headless|lsp|lsp_process|lsp_process_unix|lsp_process_windows|main|navigation|preview|repo_graph|runtime|search|system_preview|text_layout|tree|ui)\.rs$$|/src/(bin|preview)/
+E2E_COVERAGE_IGNORE_REGEX ?= (/crates/latte-term-test/|/agent/|/preview/|/bin/agent_observability_harness\.rs$$|/(clipboard|content_safety|diff|git|headless|preview|repo_graph|runtime|search|system_preview|text_layout|tree)\.rs$$)
+AGENT_COVERAGE_IGNORE_REGEX ?= /crates/latte-term-test/|/src/(app|clipboard|content_safety|diff|folding|git|headless|lsp|lsp_process|lsp_process_unix|lsp_process_windows|main|navigation|preview|repo_graph|runtime|search|system_preview|text_layout|tree|ui)\.rs$$|/src/(bin|preview)/
 E2E_COVERAGE_TARGET_DIR ?= target/llvm-cov-e2e
 BINARY := latte-lens
 E2E_ARTIFACT_DIR ?= target/e2e-artifacts
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup fmt fmt-check check lint test test-navigation-real installer-check script-test e2e-self-test e2e-files e2e-git e2e-search e2e-navigation e2e-tab-shell e2e agent-ut agent-contract agent-harness-self-test agent-e2e-hook codex-hooks-canary claude-hooks-canary opencode-plugin-canary traex-hooks-canary herdr-snapshot-canary agent-e2e agent-e2e-tui agent-package-negative agent-ci coverage coverage-unit coverage-e2e coverage-agent coverage-html bench ci build release package package-smoke install clean
+.PHONY: help setup fmt fmt-check check lint test test-term-harness test-navigation-real installer-check script-test e2e-self-test e2e-files e2e-git e2e-search e2e-navigation e2e-tab-shell e2e agent-ut agent-contract agent-harness-self-test agent-e2e-hook codex-hooks-canary claude-hooks-canary opencode-plugin-canary traex-hooks-canary herdr-snapshot-canary agent-e2e agent-e2e-tui agent-package-negative agent-ci coverage coverage-unit coverage-e2e coverage-agent coverage-html bench ci build release package package-smoke install clean
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*## "; printf "Latte Lens engineering commands:\n\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -36,15 +36,21 @@ fmt: ## Format Rust sources
 fmt-check: ## Check Rust formatting without changing files
 	$(CARGO) fmt --all --check
 
-check: ## Type-check default and --no-default-features configurations
-	$(CARGO) check --locked
+check: ## Type-check workspace, default, and --no-default-features configurations
+	$(CARGO) check --workspace --all-targets --all-features --locked
 	$(CARGO) check --all-targets --no-default-features --locked
+	$(CARGO) check -p latte-term-test --all-targets --no-default-features --locked
 
-lint: ## Run Clippy with warnings denied
-	$(CARGO) clippy --all-targets --all-features --locked -- -D warnings
+lint: ## Run Clippy across the workspace with warnings denied
+	$(CARGO) clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-test: ## Run unit and integration tests
-	$(CARGO) test --all-targets --all-features --locked
+test: ## Run workspace unit and integration tests
+	$(CARGO) test --workspace --all-targets --all-features --locked
+
+test-term-harness: ## Run shared latte-term-test crate tests and Rust PTY E2E smoke
+	$(CARGO) test -p latte-term-test --all-targets --all-features --locked
+	$(CARGO) test -p latte-term-test --no-default-features --locked
+	$(CARGO) test --locked --test e2e_pty_term_test
 
 test-navigation-real: ## Run real framed-LSP and process-tree lifecycle journeys
 	$(CARGO) test --locked --features navigation-test-support --test app_tui_integration production_spawner_runs_framed_definition_journey -- --nocapture
