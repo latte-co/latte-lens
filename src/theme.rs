@@ -561,6 +561,7 @@ impl Semantics {
             "text_muted" => self.text_muted,
             "text_subtle" => self.text_subtle,
             "divider" => self.divider,
+            "surface_hover" => self.surface_hover,
             "dir" => self.dir,
             "file" => self.file,
             "file_config" => self.file_config,
@@ -1298,5 +1299,58 @@ mod tests {
             Color::Indexed(_)
         ));
         assert_eq!(custom.resolve(ColorMode::None), Color::Reset);
+    }
+
+    #[test]
+    fn semantic_get_covers_every_token_and_rejects_unknown() {
+        let mut semantics = Semantics::from_palette(&LATTE_DARK);
+        let custom = raw_from_rgb(0x11, 0x22, 0x33);
+        for name in TOKEN_NAMES {
+            assert!(semantics.get(name).is_some(), "missing getter for {name}");
+            assert!(semantics.set(name, custom), "missing setter for {name}");
+            assert_eq!(semantics.get(name), Some(custom), "mismatch for {name}");
+        }
+        assert_eq!(semantics.get("unknown_token"), None);
+    }
+
+    #[test]
+    fn carry_customizations_propagates_diverging_tokens_and_extensions() {
+        let base_defaults = Semantics::from_palette(&LATTE_DARK);
+        let mut base = base_defaults.clone();
+        let override_kw = raw_from_rgb(0xaa, 0xbb, 0xcc);
+        let override_rs = raw_from_rgb(0xee, 0x66, 0x22);
+        assert!(base.set("syn_keyword", override_kw));
+        assert!(base.file_types.set_extension("rs", override_rs));
+
+        let mut derived = Semantics::from_palette(&LATTE_LIGHT);
+        let light_function = derived.syn_function;
+        derived.carry_customizations(&base, &base_defaults);
+
+        assert_eq!(derived.syn_keyword, override_kw);
+        assert_eq!(derived.syn_function, light_function);
+        assert_eq!(
+            derived
+                .file_types
+                .color_for_path(Path::new("lib.rs"), ColorMode::TrueColor),
+            Some(Color::Rgb(0xee, 0x66, 0x22))
+        );
+    }
+
+    #[test]
+    fn ansi256_low_indices_grayscale_and_detection_helpers_succeed() {
+        for index in 0..=15u8 {
+            assert!(parse_color_value(&index.to_string(), &LATTE_DARK).is_some());
+        }
+        assert_eq!(rgb_to_ansi256(0, 0, 0), 16);
+        assert_eq!(rgb_to_ansi256(128, 128, 128), 243);
+        assert_eq!(rgb_to_ansi256(252, 252, 252), 231);
+
+        let current = Theme::current();
+        install(Theme::from_parts(ColorMode::Ansi16, Flavor::Latte));
+        assert_eq!(Theme::current().mode, current.mode);
+
+        let (detected_mode, _detected_flavor) = detect();
+        let detected = detected_theme(Flavor::Mocha);
+        assert_eq!(detected.mode, detected_mode);
     }
 }

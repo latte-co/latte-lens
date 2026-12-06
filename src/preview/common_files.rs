@@ -339,4 +339,139 @@ mod tests {
         assert_eq!(provider.cache.lock().unwrap().len(), 1);
         Ok(())
     }
+
+    #[test]
+    fn extension_mismatch_prepends_notice_on_miss_and_cache_hit() -> Result<()> {
+        let directory = tempdir()?;
+        let path = directory.path().join("disguised.pdf");
+        let mut bytes = Cursor::new(Vec::new());
+        DynamicImage::new_rgba8(2, 2).write_to(&mut bytes, ImageFormat::Png)?;
+        fs::write(&path, bytes.into_inner())?;
+
+        let provider = CommonFilePreviewProvider::default();
+        let request = PreviewRequest::new(&path, Path::new("disguised.pdf"));
+        let first = provider.preview(&request)?.expect("mismatched image");
+        assert!(first.lines[0].contains("Extension mismatch"));
+        let second = provider
+            .preview(&request)?
+            .expect("cached mismatched image");
+        assert!(second.lines[0].contains("Extension mismatch"));
+        Ok(())
+    }
+
+    #[test]
+    fn corrupt_image_and_pdf_return_sanitized_blocked_previews() -> Result<()> {
+        let directory = tempdir()?;
+        let provider = CommonFilePreviewProvider::default();
+
+        let corrupt_png = directory.path().join("broken.png");
+        fs::write(&corrupt_png, b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR")?;
+        let meta_req = PreviewRequest::new(&corrupt_png, Path::new("broken.png"));
+        let meta_err = provider.preview(&meta_req)?.expect("metadata error");
+        assert!(meta_err.lines[0].contains("Unable to preview PNG safely"));
+
+        let inline_req = PreviewRequest::new(&corrupt_png, Path::new("broken.png"))
+            .with_terminal_image_size(40, 12);
+        let inline_err = provider.preview(&inline_req)?.expect("inline error");
+        assert!(inline_err.lines[0].contains("Unable to preview PNG safely"));
+        let inline_cached = provider.preview(&inline_req)?.expect("cached inline error");
+        assert!(inline_cached.lines[0].contains("Unable to preview PNG safely"));
+
+        let corrupt_pdf = directory.path().join("broken.pdf");
+        fs::write(&corrupt_pdf, b"%PDF-1.7\nnot a valid pdf\n")?;
+        let pdf_req = PreviewRequest::new(&corrupt_pdf, Path::new("broken.pdf"));
+        let pdf_err = provider.preview(&pdf_req)?.expect("pdf error");
+        assert!(pdf_err.lines[0].contains("Unable to preview PDF safely"));
+        let pdf_cached = provider.preview(&pdf_req)?.expect("cached pdf error");
+        assert!(pdf_cached.lines[0].contains("Unable to preview PDF safely"));
+        Ok(())
+    }
+
+    #[test]
+    fn docx_macro_docm_and_zip_mismatch_paths_are_handled() -> Result<()> {
+        use std::io::Write;
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let build_docx = |macro_enabled: bool| -> Result<Vec<u8>> {
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+            let options =
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let content_type = if macro_enabled {
+                "application/vnd.ms-word.document.macroEnabled.main+xml"
+            } else {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+            };
+            writer.start_file("[Content_Types].xml", options)?;
+            write!(
+                writer,
+                r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="{content_type}"/></Types>"#
+            )?;
+            writer.start_file("word/document.xml", options)?;
+            writer.write_all(
+                br#"<?xml version="1.0"?><w:document xmlns:w="w"><w:body><w:p><w:r><w:t>Hello</w:t></w:r></w:p></w:body></w:document>"#,
+            )?;
+            Ok(writer.finish()?.into_inner())
+        };
+
+        let directory = tempdir()?;
+        let provider = CommonFilePreviewProvider::default();
+
+        let valid_docx = directory.path().join("sample.docx");
+        let valid_bytes = build_docx(false)?;
+        fs::write(&valid_docx, &valid_bytes)?;
+        let docx_req = PreviewRequest::new(&valid_docx, Path::new("sample.docx"));
+        let first = provider.preview(&docx_req)?.expect("docx preview");
+        assert!(first.lines.iter().any(|line| line.contains("Hello")));
+        let cached = provider.preview(&docx_req)?.expect("cached docx preview");
+        assert_eq!(first.lines, cached.lines);
+
+        let docm_path = directory.path().join("sample.docm");
+        fs::write(&docm_path, &valid_bytes)?;
+        let docm = provider
+            .preview(&PreviewRequest::new(&docm_path, Path::new("sample.docm")))?
+            .expect("docm blocked");
+        assert!(docm.lines[0].contains(".docm files are macro-capable"));
+
+        let macro_path = directory.path().join("macro.docx");
+        fs::write(&macro_path, build_docx(true)?)?;
+        let macro_doc = provider
+            .preview(&PreviewRequest::new(&macro_path, Path::new("macro.docx")))?
+            .expect("macro blocked");
+        assert!(macro_doc.lines[0].contains("macro-enabled Word documents"));
+
+        let plain_zip_path = directory.path().join("archive.docx");
+        let mut zip_writer = ZipWriter::new(Cursor::new(Vec::new()));
+        zip_writer.start_file("hello.txt", SimpleFileOptions::default())?;
+        zip_writer.write_all(b"plain")?;
+        fs::write(&plain_zip_path, zip_writer.finish()?.into_inner())?;
+        let not_docx = provider
+            .preview(&PreviewRequest::new(
+                &plain_zip_path,
+                Path::new("archive.docx"),
+            ))?
+            .expect("non-docx zip mismatch");
+        assert!(not_docx.lines[0].contains("Format mismatch"));
+
+        let corrupt_zip = directory.path().join("corrupt.docx");
+        fs::write(&corrupt_zip, b"PK\x03\x04corrupt")?;
+        let corrupt_claimed = provider
+            .preview(&PreviewRequest::new(
+                &corrupt_zip,
+                Path::new("corrupt.docx"),
+            ))?
+            .expect("corrupt claimed docx");
+        assert!(corrupt_claimed.lines[0].contains("Unable to inspect the claimed file safely"));
+
+        let corrupt_unclaimed = directory.path().join("corrupt.bin");
+        fs::write(&corrupt_unclaimed, b"PK\x03\x04corrupt")?;
+        assert!(
+            provider
+                .preview(&PreviewRequest::new(
+                    &corrupt_unclaimed,
+                    Path::new("corrupt.bin")
+                ))?
+                .is_none()
+        );
+        Ok(())
+    }
 }
