@@ -92,7 +92,15 @@ class SiteBuildTests(unittest.TestCase):
             self.assertTrue((out_dir / "app.js").is_file())
             self.assertTrue((out_dir / "assets" / "logo.svg").is_file())
             for demo in ("demo-review.svg", "demo-files.svg", "demo-markdown.svg", "demo-edit.svg"):
-                self.assertTrue((out_dir / "assets" / "demos" / demo).is_file())
+                demo_path = out_dir / "assets" / "demos" / demo
+                self.assertTrue(demo_path.is_file())
+                svg_body = demo_path.read_text(encoding="utf-8")
+                for marker in ("LOADING", "Loading ", "Scanning ", "Working"):
+                    self.assertNotIn(
+                        marker,
+                        svg_body,
+                        f"{demo} must not capture transitional state {marker!r}",
+                    )
             self.assertTrue((out_dir / "assets" / "latte-lens-architecture.png").is_file())
             self.assertTrue((out_dir / "docs" / "usage" / "index.html").is_file())
 

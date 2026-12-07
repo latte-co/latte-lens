@@ -14,14 +14,14 @@
     <text x="956.8" y="48.84" fill="#b6a6e8" font-weight="700">Refresh </text>
     <text x="24.4" y="68.84" fill="#b6a6e8">● </text>
     <text x="41.2" y="68.84" fill="#b6a6e8" font-weight="700">Preview</text>
-    <text x="116.8" y="68.84" fill="#a8a8a8">README.md · LOADING</text>
+    <text x="116.8" y="68.84" fill="#a8a8a8">README.md · markdown</text>
     <text x="578.8" y="68.84" fill="#b6a6e8" font-weight="700">  o  [Open]    </text>
     <text x="713.2" y="68.84" fill="#4b4b4b">│  </text>
     <text x="738.4" y="68.84" fill="#4b4b4b" font-weight="700">Files</text>
     <text x="797.2" y="68.84" fill="#a8a8a8">10 loaded</text>
     <text x="940.0" y="68.84" fill="#b6a6e8" font-weight="700"> / ^T </text>
     <text x="998.8" y="68.84" fill="#a8a8a8" font-weight="700"> »</text>
-    <text x="24.4" y="88.84" fill="#d4d4d4">Loading README.md…</text>
+    <text x="24.4" y="88.84" fill="#b6a6e8" font-weight="700">Latte Demo Workspace</text>
     <text x="713.2" y="88.84" fill="#4b4b4b">│  </text>
     <text x="738.4" y="88.84" fill="#7fb7d7">▸ </text>
     <text x="755.2" y="88.84" fill="#7fb7d7" opacity="0.62">crates</text>
@@ -30,6 +30,9 @@
     <text x="738.4" y="108.84" fill="#7fb7d7">▾ </text>
     <text x="755.2" y="108.84" fill="#7fb7d7" opacity="0.62">src</text>
     <text x="1007.2" y="108.84" fill="#d09a69">•</text>
+    <text x="24.4" y="128.84" fill="#d4d4d4">A read-only multi-agent workspace viewer built in </text>
+    <text x="444.4" y="128.84" fill="#d4d4d4" font-weight="700">Rust</text>
+    <text x="478.0" y="128.84" fill="#d4d4d4">.</text>
     <text x="713.2" y="128.84" fill="#4b4b4b">│  </text>
     <text x="738.4" y="128.84" fill="#a8a8a8">│   </text>
     <text x="772.0" y="128.84" fill="#d4d4d4" opacity="0.62">app.rs</text>
@@ -37,6 +40,7 @@
     <text x="738.4" y="148.84" fill="#a8a8a8">│   </text>
     <text x="772.0" y="148.84" fill="#d4d4d4" opacity="0.62">runtime.rs</text>
     <text x="1007.2" y="148.84" fill="#d09a69">ᴍ</text>
+    <text x="24.4" y="168.84" fill="#b6a6e8" font-weight="700">Core Guarantees</text>
     <text x="713.2" y="168.84" fill="#4b4b4b">│  </text>
     <text x="738.4" y="168.84" fill="#a8a8a8">│   </text>
     <text x="772.0" y="168.84" fill="#d4d4d4" opacity="0.62">theme.rs</text>
@@ -45,23 +49,66 @@
     <text x="738.4" y="188.84" fill="#7fb7d7">▸ </text>
     <text x="755.2" y="188.84" fill="#7fb7d7" opacity="0.62">tests</text>
     <text x="1007.2" y="188.84" fill="#d09a69">•</text>
+    <text x="24.4" y="208.84" fill="#a8a8a8">• </text>
+    <text x="41.2" y="208.84" fill="#d4d4d4" font-weight="700">Zero Git mutations</text>
+    <text x="192.4" y="208.84" fill="#d4d4d4"> — every status and diff runs with </text>
+    <text x="486.4" y="208.84" fill="#d09a69">--no-optional-locks</text>
+    <text x="646.0" y="208.84" fill="#d4d4d4">.</text>
     <text x="713.2" y="208.84" fill="#4b4b4b">│  </text>
     <text x="755.2" y="208.84" fill="#d7ba7d" opacity="0.62">Cargo.toml</text>
+    <text x="24.4" y="228.84" fill="#a8a8a8">• </text>
+    <text x="41.2" y="228.84" fill="#d4d4d4" font-weight="700">Bounded startup</text>
+    <text x="167.2" y="228.84" fill="#d4d4d4"> — two-level shallow scan capped at </text>
+    <text x="469.6" y="228.84" fill="#d09a69">50,000</text>
+    <text x="520.0" y="228.84" fill="#d4d4d4"> entries.</text>
     <text x="713.2" y="228.84" fill="#4b4b4b">│▌ </text>
     <text x="755.2" y="228.84" fill="#4b4b4b" font-weight="700">README.md</text>
+    <text x="24.4" y="248.84" fill="#a8a8a8">• </text>
+    <text x="41.2" y="248.84" fill="#d4d4d4" font-weight="700">Non-submitting handoff</text>
+    <text x="226.0" y="248.84" fill="#d4d4d4"> — </text>
+    <text x="251.2" y="248.84" fill="#d09a69">Ctrl+E</text>
+    <text x="301.6" y="248.84" fill="#d4d4d4"> stages drafts via bracketed paste.</text>
     <text x="713.2" y="248.84" fill="#4b4b4b">│</text>
     <text x="713.2" y="268.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="288.84" fill="#b6a6e8" font-weight="700">Quick Start</text>
     <text x="713.2" y="288.84" fill="#4b4b4b">│</text>
     <text x="713.2" y="308.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="328.84" fill="#7fc7d8">latte-lens ~/workspace/latte-demo</text>
     <text x="713.2" y="328.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="348.84" fill="#7fc7d8">latte-lens --attach src/runtime.rs</text>
     <text x="713.2" y="348.84" fill="#4b4b4b">│</text>
     <text x="713.2" y="368.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="388.84" fill="#b6a6e8" font-weight="700">Mode</text>
+    <text x="58.0" y="388.84" fill="#4b4b4b"> │ </text>
+    <text x="83.2" y="388.84" fill="#b6a6e8" font-weight="700">Shortcut</text>
+    <text x="150.4" y="388.84" fill="#4b4b4b"> │ </text>
+    <text x="175.6" y="388.84" fill="#b6a6e8" font-weight="700">Behavior</text>
     <text x="713.2" y="388.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="408.84" fill="#d4d4d4">Preview</text>
+    <text x="83.2" y="408.84" fill="#4b4b4b"> │ </text>
+    <text x="108.4" y="408.84" fill="#d09a69">p</text>
+    <text x="116.8" y="408.84" fill="#4b4b4b"> │ </text>
+    <text x="142.0" y="408.84" fill="#d4d4d4">Syntax + Tree-sitter folds</text>
     <text x="713.2" y="408.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="428.84" fill="#d4d4d4">Diff</text>
+    <text x="58.0" y="428.84" fill="#4b4b4b"> │ </text>
+    <text x="83.2" y="428.84" fill="#d09a69">d</text>
+    <text x="91.6" y="428.84" fill="#4b4b4b"> │ </text>
+    <text x="116.8" y="428.84" fill="#d4d4d4">Annotated unified diff</text>
     <text x="713.2" y="428.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="448.84" fill="#d4d4d4">Markdown</text>
+    <text x="91.6" y="448.84" fill="#4b4b4b"> │ </text>
+    <text x="116.8" y="448.84" fill="#d09a69">m</text>
+    <text x="125.2" y="448.84" fill="#4b4b4b"> │ </text>
+    <text x="150.4" y="448.84" fill="#d4d4d4">Raw source &lt;-&gt; typeset reader</text>
     <text x="713.2" y="448.84" fill="#4b4b4b">│</text>
+    <text x="24.4" y="468.84" fill="#d4d4d4">Edit</text>
+    <text x="58.0" y="468.84" fill="#4b4b4b"> │ </text>
+    <text x="83.2" y="468.84" fill="#d09a69">i</text>
+    <text x="91.6" y="468.84" fill="#4b4b4b"> │ </text>
+    <text x="116.8" y="468.84" fill="#d4d4d4">Opt-in atomic single-file save</text>
     <text x="713.2" y="468.84" fill="#4b4b4b">│</text>
     <text x="16.0" y="488.84" fill="#b6a6e8" font-weight="700"> Content </text>
-    <text x="108.4" y="488.84" fill="#86b86f">Loading content</text>
+    <text x="91.6" y="488.84" fill="#a8a8a8">  ↑↓  ^C quit  [/] folds  Enter toggle  ^D/R/O nav  ^S symbols  Alt+click def  Alt+←/→ hist  ^F find  m source </text>
   </g>
 </svg>
