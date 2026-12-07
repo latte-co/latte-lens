@@ -3,19 +3,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(feature = "agent-observability")]
-use std::{env, ffi::OsStr, io::Read, time::Instant};
-
+#[cfg(unix)]
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(unix)]
 use anyhow::anyhow;
 use anyhow::{Context, Result, bail};
-#[cfg(feature = "agent-observability")]
-use clap::Args;
 use clap::{Parser, Subcommand};
-#[cfg(feature = "agent-observability")]
-use latte_lens::agent::*;
 #[cfg(unix)]
 use latte_lens::ipc;
 use latte_lens::{
@@ -67,12 +61,6 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    #[cfg(feature = "agent-observability")]
-    /// Receive one bounded Code Agent hook event without starting the TUI.
-    Hook(HookArgs),
-    #[cfg(feature = "agent-observability")]
-    /// Install or restore user-level Code Agent hook configuration.
-    Hooks(HooksArgs),
     /// List the Latte Lens instances running for this user.
     Ps {
         /// Emit a JSON array of instances instead of a table.
@@ -81,68 +69,30 @@ enum Command {
     },
 }
 
-#[cfg(feature = "agent-observability")]
-#[derive(Debug, Args)]
-struct HookArgs {
-    #[arg(long)]
-    observer: String,
-    #[arg(long)]
-    event: String,
-    #[arg(long)]
-    observer_version: Option<String>,
-    #[arg(long, default_value = ".")]
-    workspace: PathBuf,
+/// Detect legacy `latte-lens hook ...` invocations left behind by v0.3.0
+/// `hooks setup` registrations in user-level Code Agent configs (Claude Code,
+/// Codex, OpenCode, TraeX). Returning exit code 2 from Clap would block
+/// Claude Code `UserPromptSubmit` and `PreToolUse` hooks after upgrade, so
+/// legacy `hook` calls stay a hidden, zero-I/O, silent exit-0 no-op.
+fn is_legacy_hook_invocation<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .nth(1)
+        .is_some_and(|arg| arg.as_ref() == std::ffi::OsStr::new("hook"))
 }
-
-#[cfg(feature = "agent-observability")]
-#[derive(Debug, Args)]
-struct HooksArgs {
-    #[command(subcommand)]
-    command: HooksCommand,
-}
-
-#[cfg(feature = "agent-observability")]
-#[derive(Debug, Subcommand)]
-enum HooksCommand {
-    /// Merge Latte Lens hooks into every existing user-level Agent config.
-    Setup,
-    /// Restore the exact pre-setup files when they have not changed since setup.
-    Restore {
-        /// Transaction identifier printed by `hooks setup`.
-        transaction_id: String,
-    },
-}
-
-#[cfg(feature = "agent-observability")]
-const HOOK_LIVE_DEADLINE: Duration = Duration::from_millis(5);
-#[cfg(feature = "agent-observability")]
-const HOOK_METADATA_FALLBACK_BUDGET: Duration = Duration::from_millis(2);
 
 fn main() -> Result<()> {
-    #[cfg(feature = "agent-observability")]
-    let hook_requested = env::args_os()
-        .nth(1)
-        .is_some_and(|argument| argument == OsStr::new("hook"));
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
-        Err(error) => {
-            #[cfg(feature = "agent-observability")]
-            if hook_requested {
-                return Ok(());
-            }
-            error.exit()
-        }
-    };
+    if is_legacy_hook_invocation(std::env::args_os()) {
+        return Ok(());
+    }
+
+    let cli = Cli::parse();
 
     if let Some(command) = cli.command {
         match command {
-            #[cfg(feature = "agent-observability")]
-            Command::Hook(hook) => {
-                let _ = run_hook(hook);
-                return Ok(());
-            }
-            #[cfg(feature = "agent-observability")]
-            Command::Hooks(hooks) => return run_hooks_command(hooks),
             Command::Ps { json } => return run_ps(json),
         }
     }
@@ -427,38 +377,6 @@ fn run_attach(_path: PathBuf, _target: Option<&str>, _new_tab: bool) -> Result<(
     bail!("`--attach` is only available on Unix (Windows AF_UNIX is not yet stable)")
 }
 
-#[cfg(feature = "agent-observability")]
-fn run_hooks_command(hooks: HooksArgs) -> Result<()> {
-    let options = HookSetupOptions::from_environment(env::current_exe()?)?;
-    match hooks.command {
-        HooksCommand::Setup => {
-            let report = setup_user_hooks(options)?;
-            for agent in &report.configured {
-                println!("configured {agent}");
-            }
-            for agent in &report.skipped {
-                println!("skipped {agent}: configuration directory not found");
-            }
-            if let (Some(transaction), Some(backup)) =
-                (report.transaction_id, report.backup_directory)
-            {
-                println!("hook setup transaction: {transaction}");
-                println!("recovery backup: {}", backup.display());
-            } else {
-                println!("hooks already up to date");
-            }
-        }
-        HooksCommand::Restore { transaction_id } => {
-            let report = restore_user_hooks(options, &transaction_id)?;
-            for agent in &report.restored {
-                println!("restored {agent}");
-            }
-            println!("restored hook setup transaction: {}", report.transaction_id);
-        }
-    }
-    Ok(())
-}
-
 /// Best-effort restoration of terminal state. Called from the panic hook so
 /// that a panic in the TUI loop doesn't leave the terminal in raw mode /
 /// alternate screen (which manifests as a frozen, "crashed" terminal).
@@ -531,10 +449,6 @@ fn run_tui(path: PathBuf) -> Result<()> {
             initial_file,
         },
     )?;
-    #[cfg(feature = "agent-observability")]
-    if let Ok(agent) = start_production_agent_runtime(&workspace) {
-        let _ = app.attach_agent_runtime(agent.runtime, agent.selector);
-    }
 
     // Serve the instance-discovery handshake (and forwarded open requests)
     // while the TUI runs. Best-effort: a broken runtime directory must not
@@ -686,59 +600,6 @@ fn bounded_edit_distance(left: &str, right: &str, cap: usize) -> usize {
     previous[right.len()]
 }
 
-#[cfg(feature = "agent-observability")]
-fn run_hook(hook: HookArgs) -> Result<(), ()> {
-    let observer = ObserverId::parse(hook.observer).map_err(|_| ())?;
-    let adapters = production_adapter_registry();
-    if adapters.resolve(&observer).is_none() {
-        return Ok(());
-    }
-
-    let mut payload = Vec::with_capacity(1024);
-    Read::by_ref(&mut io::stdin())
-        .take(MAX_ADAPTER_INPUT_BYTES as u64 + 1)
-        .read_to_end(&mut payload)
-        .map_err(|_| ())?;
-    if payload.len() > MAX_ADAPTER_INPUT_BYTES {
-        return Ok(());
-    }
-
-    let state_root = resolve_state_root_from_environment().map_err(|_| ())?;
-    let identity = load_or_create_install_identity(state_root.clone()).map_err(|_| ())?;
-    let workspace = resolve_workspace(&hook.workspace, &identity).map_err(|_| ())?;
-    let install = identity.install_id().clone();
-    let metadata = FilesystemMetadataStore::new(state_root, install.clone()).map_err(|_| ())?;
-    let registry = FilesystemLiveReceiverRegistry::new(
-        resolve_runtime_root_from_environment().map_err(|_| ())?,
-        install,
-    )
-    .map_err(|_| ())?;
-    let publisher = RegistryLivePublisher::new(registry, workspace.primary().clone());
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64;
-    let live_deadline = Instant::now() + HOOK_LIVE_DEADLINE;
-    let _ = emit_hook_invocation(
-        HookInvocation {
-            observer: &observer,
-            event_name: &hook.event,
-            observer_version: hook.observer_version.as_deref(),
-            observed_at: Timestamp::from_unix_millis(now),
-            workspace: workspace.primary().clone(),
-            payload: &payload,
-        },
-        &adapters,
-        &identity,
-        &publisher,
-        &metadata,
-        live_deadline,
-        HOOK_METADATA_FALLBACK_BUDGET,
-    );
-    Ok(())
-}
-
 struct TerminalInputGuard {
     #[cfg(not(windows))]
     keyboard_enhanced: bool,
@@ -776,7 +637,7 @@ impl Drop for TerminalInputGuard {
 mod tests {
     #[cfg(unix)]
     use super::{Route, format_uptime, prompt_instance_choice, select_instance};
-    use super::{bounded_edit_distance, similar_entry_names};
+    use super::{bounded_edit_distance, is_legacy_hook_invocation, similar_entry_names};
     #[cfg(unix)]
     use latte_lens::ipc::{self, Instance, InstanceInfo};
     #[cfg(unix)]
@@ -981,5 +842,29 @@ mod tests {
             suggestions,
             vec!["alpha.txt".to_string(), "alphax.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn legacy_hook_invocation_matches_only_subcommand_position() {
+        assert!(is_legacy_hook_invocation([
+            "latte-lens",
+            "hook",
+            "--observer",
+            "anthropic/claude-code-hook",
+            "--event",
+            "PreToolUse",
+            "--workspace",
+            "/repo",
+        ]));
+        assert!(is_legacy_hook_invocation(["latte-lens", "hook"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "./hook"]));
+        assert!(!is_legacy_hook_invocation([
+            "latte-lens",
+            "--attach",
+            "hook"
+        ]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "hooks", "setup"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "ps"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens"]));
     }
 }

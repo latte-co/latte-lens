@@ -16,7 +16,6 @@ latte-lens = { version = "0.3", default-features = false }
 | Feature | Default | What It Controls |
 | --- | --- | --- |
 | `rich-media` | Enabled | Built-in PNG/JPEG/GIF/WebP, PDF, and DOCX preview providers (`image`, `lopdf`, `quick-xml`, `zip`). |
-| `agent-observability` | Enabled | `latte_lens::agent` module, hook CLI subcommands, and Herdr snapshot observer. |
 | `tree-sitter-go`, `tree-sitter-javascript`, `tree-sitter-python`, `tree-sitter-rust`, `tree-sitter-typescript` | Enabled | Tree-sitter syntax grammars used for code folding, local document symbols, and navigable token indexing. |
 
 `make check` verifies the full workspace (`--workspace --all-targets --all-features --locked`), `latte-lens` with `--all-targets --no-default-features --locked`, and `latte-term-test` with `--all-targets --no-default-features --locked`.
@@ -76,4 +75,4 @@ let diff = workspace.load_file_diff(Path::new("src/main.rs"))?;
 ## 4. Verification
 
 - Integration suite: `tests/e2e_headless.rs` (covers subdirectory workspaces, lazy expansion, Git status caching/invalidation, rename/copy diffs, symlink/traversal rejection, and previews).
-- Feature matrix: `make check` confirms `--no-default-features` builds cleanly without `rich-media`, `agent-observability`, or `tree-sitter-*`.
+- Feature matrix: `make check` confirms `--no-default-features` builds cleanly without `rich-media` or `tree-sitter-*`.

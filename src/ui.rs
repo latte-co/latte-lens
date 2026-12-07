@@ -13,9 +13,6 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-#[cfg(feature = "agent-observability")]
-use crate::agent::{ActivityState, AgentViewSession, ObservationMode};
-
 use crate::{
     app::{
         App, ContentMode, ContentVisualRow, DiffReviewState, FocusPane, FoldVisualMarker,
@@ -1853,7 +1850,7 @@ fn draw_tree(frame: &mut Frame, app: &mut App, header: Rect, rows: Rect) {
     let focused = app.focused_pane == FocusPane::Tree;
     let hover_row = app.tree_hover_row();
     let hover_style = Style::default().bg(Theme::current().surface_hover);
-    let items: Vec<ListItem> = if app.is_initial_loading() && !is_agents_scope(app) {
+    let items: Vec<ListItem> = if app.is_initial_loading() {
         vec![ListItem::new(Line::from(Span::styled(
             "  Scanning files…",
             Style::default().fg(Theme::current().success),
@@ -1924,25 +1921,6 @@ fn draw_tree(frame: &mut Frame, app: &mut App, header: Rect, rows: Rect) {
                     )
                 })
                 .collect(),
-            #[cfg(feature = "agent-observability")]
-            TreeScope::Agents => app
-                .agent_view()
-                .sessions
-                .iter()
-                .enumerate()
-                .map(|(index, session)| {
-                    with_hover(
-                        ListItem::new(agent_session_line(
-                            session,
-                            selected == Some(index),
-                            focused,
-                            rows.width,
-                        )),
-                        hover_row == Some(index),
-                        hover_style,
-                    )
-                })
-                .collect(),
         }
     };
     let entry_count = app.scope_entry_count();
@@ -1963,30 +1941,13 @@ fn draw_tree(frame: &mut Frame, app: &mut App, header: Rect, rows: Rect) {
     );
     let (file_button, text_button) = inactive_search_buttons(adjusted_header);
     let available_width = file_button.x.saturating_sub(header.x) as usize;
-    let heading = if is_agents_scope(app) {
-        "Agents"
-    } else if app.tree_scope == TreeScope::GitChanges {
+    let heading = if app.tree_scope == TreeScope::GitChanges {
         "Git changes"
     } else {
         "Files"
     };
     let detail = if let Some(prefix) = app.tree_type_ahead_prefix() {
         format!("› {prefix}")
-    } else if is_agents_scope(app) {
-        #[cfg(feature = "agent-observability")]
-        {
-            let view = app.agent_view();
-            format!(
-                "{}/{} live{}",
-                view.live_count,
-                view.known_count,
-                if view.truncated { " · PARTIAL" } else { "" }
-            )
-        }
-        #[cfg(not(feature = "agent-observability"))]
-        {
-            String::new()
-        }
     } else if app.is_initial_loading() {
         "loading…".to_owned()
     } else if app.scope_is_truncated() {
@@ -2111,60 +2072,6 @@ fn draw_tree(frame: &mut Frame, app: &mut App, header: Rect, rows: Rect) {
         text_button,
     );
     frame.render_stateful_widget(List::new(items), rows, &mut app.tab_mut().tree_state);
-}
-
-#[cfg(feature = "agent-observability")]
-fn is_agents_scope(app: &App) -> bool {
-    app.tree_scope == TreeScope::Agents
-}
-
-#[cfg(not(feature = "agent-observability"))]
-const fn is_agents_scope(_app: &App) -> bool {
-    false
-}
-
-#[cfg(feature = "agent-observability")]
-fn agent_session_line(
-    session: &AgentViewSession,
-    selected: bool,
-    focused: bool,
-    width: u16,
-) -> Line<'static> {
-    let state = match session.activity {
-        ActivityState::Working => "Working",
-        ActivityState::WaitingPermission => "Permission",
-        ActivityState::Idle => "Idle",
-        ActivityState::Unknown => "Unknown",
-    };
-    let mode = match session.mode {
-        ObservationMode::MetadataOnly => "metadata",
-        ObservationMode::LiveObserved => "live",
-    };
-    let marker = if session.reconciling {
-        "~"
-    } else if session.dropped_live_events > 0 {
-        "!"
-    } else {
-        "•"
-    };
-    let label = format!(
-        "{marker} {} {} {mode} {state}",
-        session.subject.as_str(),
-        session.short_key()
-    );
-    let label = truncate_to_width(&label, usize::from(width));
-    let style = if selected && focused {
-        Style::default().fg(accent()).add_modifier(Modifier::BOLD)
-    } else if selected {
-        Style::default()
-            .fg(text_primary())
-            .add_modifier(Modifier::BOLD)
-    } else if session.activity == ActivityState::Working {
-        Style::default().fg(Theme::current().success)
-    } else {
-        Style::default().fg(muted())
-    };
-    Line::from(Span::styled(label, style))
 }
 
 fn format_change_count(count: usize) -> String {

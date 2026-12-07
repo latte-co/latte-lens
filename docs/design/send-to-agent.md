@@ -231,9 +231,8 @@ On confirmation:
 
 ## 4. Channel Abstraction
 
-Top-level module `src/send_agent.rs` is compiled unconditionally and remains
-decoupled from inbound observability in `src/agent/` (the outbound channel does
-not depend on the `agent-observability` feature):
+Top-level module `src/send_agent.rs` is compiled unconditionally and exposes
+the terminal-agnostic `AgentTargetProvider` seam:
 
 ```rust
 pub enum AgentLifecycle { Idle, Working, Blocked, Done, Unknown }
@@ -269,10 +268,7 @@ The sole production implementation is `HerdrProvider`:
 - **Executable**: `HERDR_BIN_PATH` if set and non-empty, otherwise `herdr`
   resolved via `PATH` (never invoked through a shell).
 - **Availability**: `HerdrProvider::available()` checks `HERDR_ENV == "1"`
-  (unlike inbound `HerdrSnapshotProvider` in
-  [herdr-observation-provider.md](./herdr-observation-provider.md), it does not
-  require `HERDR_SOCKET_PATH`, letting the `herdr` CLI resolve its own local
-  socket).
+  and lets the `herdr` CLI resolve its own local socket.
 - **`discover()`**: runs `herdr agent list`, parses
   `result.agents[].{agent,pane_id,terminal_title_stripped,cwd,agent_status}`,
   and maps unrecognized statuses to `Unknown`.
@@ -286,9 +282,8 @@ The sole production implementation is `HerdrProvider`:
   actionable errors.
 
 Parsing, sanitization, and sorting live in pure helper functions unit-tested
-against synthetic JSON fixtures (consistent with
-`docs/testing/code-agent-observability-test-gates.md`: fake providers never
-enter production registries).
+against synthetic JSON fixtures; fake providers never enter production
+registries.
 
 Test injection: `App` holds `Arc<dyn AgentTargetProvider>`, defaulting to
 `HerdrProvider`, and exposes `App::with_agent_provider` to inject a fake
@@ -392,5 +387,5 @@ Synchronized across:
      and `agent focus <pane>`, proving multi-line payloads arrive byte-for-byte
      as a single argument with no trailing Enter and zero dependency on a live
      Herdr daemon.
-4. Full `make ci` gate (`fmt`, `check`, `lint`, `test`, `script-test`, `e2e`,
-   `agent-e2e-tui`, `agent-package-negative`).
+4. Full `make ci` gate (`fmt-check`, `check`, `lint`, `test`, `script-test`,
+   `e2e`).

@@ -1,11 +1,10 @@
 //! Outbound "send selection to agent" channel.
 //!
-//! Unlike the inbound observation providers elsewhere in [`crate::agent`],
-//! this module lets Lens hand the current content selection to a *running*
-//! interactive agent session owned by a terminal workspace manager. The only
+//! This module lets Lens hand the current content selection to a *running*
+//! interactive agent session owned by a terminal workspace manager. The current
 //! production backend is Herdr (`herdr agent list`, `herdr pane send-text`);
-//! the [`AgentTargetProvider`] seam keeps other terminals addable without
-//! touching the App state machine.
+//! the [`AgentTargetProvider`] seam keeps other terminals (such as tmux)
+//! addable without touching the App state machine.
 //!
 //! Safety contract:
 //! - payload text is delivered as a literal argv argument (never a shell);

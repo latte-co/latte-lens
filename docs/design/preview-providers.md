@@ -227,21 +227,15 @@ glyph, while Ratatui styling remains strictly in the UI layer. Future extensions
 can expand typed preview payloads to carry native images or structured pages
 without breaking the `PreviewRegistry` or `App` integration points.
 
-## Boundary with Code Agent Observability
+## Boundary with External Terminal & Agent Integrations
 
-`PreviewProvider` is a safe file-content extension seam, not an adapter for Code
-Agent runtimes, event streams, or remote services. Agent sessions, activities,
-provider snapshots, event streams, and explain diagnostics use the separate
-contracts defined in
-[Code Agent Observability Design](./code-agent-observability.md); do not
-register a live or network-backed `PreviewProvider` to bypass the file contract
-documented here.
+`PreviewProvider` is strictly a safe local file-content extension seam, not an
+adapter for terminal workspace managers, event streams, or remote services. Do
+not register a live or network-backed `PreviewProvider` to bypass the regular-
+file contract documented here.
 
-An observed artifact may enter the existing preview pipeline only after Lens
-resolves it to a `RepoPath` inside the selected workspace and verifies it
-through the standard no-follow regular-file checks. Opaque artifacts, URLs,
-remote resources, terminal output, transcripts, and provider responses remain
-metadata-only unless a separate bounded content contract is explicitly designed
-for them. The observability layer may reuse registry/factory/priority patterns,
-but must never reuse `PreviewRequest`, `PreviewFile`, or the preview provider's
-file-safety authority.
+Any external artifact may enter the preview pipeline only after Lens resolves it
+to a verified path inside the selected workspace and checks it through the
+standard no-follow regular-file boundary. Opaque artifacts, URLs, remote
+resources, terminal output, and transcripts must never reuse `PreviewRequest`,
+`PreviewFile`, or the preview provider's file-safety authority.

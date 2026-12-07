@@ -94,7 +94,7 @@ Relative theme file paths in `appearance.dark` / `appearance.light` resolve rela
 
 Rendering code never touches the filesystem or environment; it performs pure lookups against `Theme::current()`.
 
-## 3. Persisted Runtime State (`src/config.rs` & `src/agent/`)
+## 3. Persisted Runtime State (`src/config.rs`)
 
 State root resolution order (all paths must be absolute):
 
@@ -106,7 +106,5 @@ State root resolution order (all paths must be absolute):
 | --- | --- | --- |
 | `layout.json` | `src/config.rs` | Persists split-pane layout (`tree_side`: `"right"` default or `"left"`, `tree_hidden`: `bool` toggled by `Ctrl+B`). Corrupt or missing files silently fall back to defaults. |
 | `ignored-error-paths.json` | `src/config.rs` | Stores canonicalized paths dismissed via `x` in the Review tree (prefix-matched so dismissing a repository or directory hides descendant discovery errors). |
-| `session-index/` | `src/agent/metadata.rs` | Bounded, privacy-scrubbed Code Agent session metadata beacons (4 KiB/session, owner-only permissions). |
-| `hook-backups/` | `src/agent/hook_setup.rs` | Up to 5 recent transactional backups and restore manifests for `latte-lens hooks restore`. |
 
-Ephemeral IPC sockets and live receiver manifests do **not** live under the state root; they live in the runtime directory (`LATTE_LENS_RUNTIME_DIR` → `$XDG_RUNTIME_DIR/latte-lens` → `$TMPDIR/latte-lens-<uid>`).
+Ephemeral Unix-domain IPC sockets (`latte-lens ps` / `--attach`) do **not** live under the state root; they live in the runtime directory (`LATTE_LENS_RUNTIME_DIR` → `$XDG_RUNTIME_DIR/latte-lens` → `$TMPDIR/latte-lens-<uid>`).

@@ -1,16 +1,15 @@
 # Latte Lens Project Test Gates
 
-Status: Project-wide test gate baseline. This document covers shipped Files, Git Changes, Preview/Search, Code Navigation, Tab Shell, and terminal interactions, as well as Code Agent observability.
+Status: Project-wide test gate baseline. This document covers shipped Files, Git Changes, Preview/Search, Code Navigation, Edit Mode, Tab Shell, Send to Agent, and terminal interactions.
 
 ## 1. Core Decisions
 
 1. Files and Git Changes are primary product paths and must have production-binary E2E coverage rather than relying solely on Rust module tests or Ratatui `TestBackend`.
 2. `tests/app_tui_integration.rs` is in-process UI integration; `scripts/e2e_tui.py` launches the real production binary through a real PTY against real Git repositories and filesystems and is true production E2E. Neither substitutes for the other.
-3. Code Agent observability is a specialized feature domain whose dedicated test design is governed by this document and never weakens the blocking status of Files and Git Changes.
-4. User-visible behavior changes follow "lowest-layer regression test + key user-journey E2E"; pure parser changes or internal refactors do not require duplicate PTY cases.
-5. E2E tests assert the current terminal screen and final external state; finding a string somewhere in historical ANSI output never counts as a pass.
-6. Every E2E scenario runs in an isolated temporary workspace; read-only invariants are verified before and after Latte Lens runs (explicit opt-in edit-mode `Ctrl+S` saves are recorded by the test oracle for that single target file only, and Git state must never be mutated).
-7. Blocking cases never auto-retry, and failures may never be hidden by increasing timeouts, deleting negative assertions, or shrinking fixtures.
+3. User-visible behavior changes follow "lowest-layer regression test + key user-journey E2E"; pure parser changes or internal refactors do not require duplicate PTY cases.
+4. E2E tests assert the current terminal screen and final external state; finding a string somewhere in historical ANSI output never counts as a pass.
+5. Every E2E scenario runs in an isolated temporary workspace; read-only invariants are verified before and after Latte Lens runs (explicit opt-in edit-mode `Ctrl+S` saves are recorded by the test oracle for that single target file only, and Git state must never be mutated).
+6. Blocking cases never auto-retry, and failures may never be hidden by increasing timeouts, deleting negative assertions, or shrinking fixtures.
 
 ## 2. Project-Level Gates
 
@@ -27,12 +26,12 @@ flowchart LR
 |---|---|---|---|
 | Q0 | Formatting, locked check (`default` and `--no-default-features`), Clippy (`-D warnings`), MSRV, feature matrix | `make fmt-check check lint` | All code changes |
 | Q1 | Pure functions, parsers, bounded models, contract UTs | Module/contract tests in `make test` | All production logic |
-| Q2 | Filesystem/Git/App/`TestBackend`/LSP-process integration | Integration targets in `make test` and `make test-navigation-real` | Files, Git, Search, Code Navigation, Edit mode, Headless/IPC, Agent state |
+| Q2 | Filesystem/Git/App/`TestBackend`/LSP-process integration | Integration targets in `make test` and `make test-navigation-real` | Files, Git, Search, Code Navigation, Edit mode, Headless/IPC, Send to Agent |
 | Q3 | Default production binary + real PTY | `make e2e` | Files, Git Changes, Preview/Search, Code Navigation, Tab Shell, terminal lifecycle |
-| Q4 | Non-default specialized harnesses | `make agent-e2e`, `make agent-e2e-tui`, `make agent-ci` | Features requiring synthetic services (Code Agent observability) |
+| Q4 | Non-default specialized harnesses | `make test-navigation-real` (`navigation-test-support`) | Features requiring deterministic test helper peers (framed LSP lifecycle) |
 | Q5 | Coverage floors, release package, installer, platform checks | `make coverage script-test package-smoke` | Production delivery |
 
-Q3 is the formal gate for Files and Git Changes. Q4 is not a substitute for Q3: passing the specialized Agent harness never waives production-binary Files/Git Changes E2E.
+Q3 is the formal gate for Files and Git Changes. Q4 helper-backed suites complement Q3 and never waive production-binary Files/Git Changes E2E.
 
 ## 3. Current Test Evidence
 
@@ -46,10 +45,10 @@ Q3 is the formal gate for Files and Git Changes. Q4 is not a substitute for Q3: 
 | `tests/repo_graph_integration.rs` | Q2 | Nested repositories, linked worktrees, submodules, owner routing, traversal limits |
 | `tests/app_tui_integration.rs` | Q2 | App state + Ratatui `TestBackend` + keyboard/mouse interactions |
 | `tests/lsp_process_integration.rs` | Q2 | Real framed-LSP process-tree cleanup, crash backoff, quarantine, session reuse |
-| `tests/cli_e2e.rs` | Q3-lite | Production binary CLI help, version, invalid paths, Hook CLI, and `--attach`/`ps` flows |
+| `tests/cli_e2e.rs` | Q3-lite | Production binary CLI help, version, invalid paths, and `--attach`/`ps` flows |
+| `tests/send_to_agent_integration.rs` + `tests/send_agent_protocol.rs` | Q2 | Send-to-agent picker reducer, diff/preview anchoring, and fake-`herdr` argv protocol contract |
 | `crates/latte-term-test/` + `tests/e2e_pty_term_test.rs` | Q1/Q3 | Shared Rust headless-terminal test crate (`vt100`, paired DEC/Kitty mode ledger, Unix `PtySession`, zero-dep failure SVGs, asciicast v2) and production binary Rust PTY E2E smoke |
 | `scripts/e2e_tui.py` + `scripts/e2e/` | Q3 | Production binary, real PTY, Files/Git Changes/Search/Code Navigation/Tab Shell user journeys (transition bridge with `schema_version = 2` evidence and automatic failure SVGs) |
-| `tests/agent_*` + `scripts/agent_e2e_tui.py` | Q1/Q2/Q4 | Synthetic Code Agent core contract, state, metadata, transport, headless E2E, and PTY harness |
 
 ### 3.2 Current Production PTY Coverage
 
@@ -69,8 +68,7 @@ This suite is the production Files, Git Changes, Search/Preview, Code Navigation
 
 - Large-workspace `PARTIAL` truncation and FIFO non-blocking UX (`F-E2E-010`) remain covered primarily at Q2 integration rather than a dedicated PTY scenario (symlink preview, image fallback, and script blocking are already covered in PTY);
 - Git Changes linked-worktree separation (`G-E2E-007`), copy status (`G-E2E-006`), and large-repository `PARTIAL` discovery truncation (`G-E2E-008`) remain primarily Q2 integration rather than PTY scenarios;
-- Windows does not yet have real terminal E2E (ConPTY is not continuously verified), so Windows gates cover Q0–Q2 and Q5 packaging without Q3 PTY;
-- Code Agent synthetic Q4 headless/PTY harnesses and single-event manual real-agent canaries are implemented, while the full real-agent G5 compatibility matrix remains outside the merge gate.
+- Windows does not yet have real terminal E2E (ConPTY is not continuously verified), so Windows gates cover Q0–Q2 and Q5 packaging without Q3 PTY.
 
 ## 4. Files Test Gates
 
@@ -161,20 +159,9 @@ PTY assertions in `G-E2E-006` verify user-visible markers and representative dif
 
 Combinatorial search semantics are blocked primarily by `tests/app_tui_integration.rs`; Q3 retains representative user journeys without migrating every regex or ignore-case permutation into PTY tests.
 
-## 7. Relationship to Code Agent Observability Gates
+## 7. Relationship to Specialized Helper Gates
 
-Code Agent observability uses a Q4 specialized harness because C0–C2 prohibit registering fake adapters or providers in the production registry. Its full UT, contract, headless E2E, and PTY gates are defined in [Code Agent Observability Test Gates](./code-agent-observability-test-gates.md).
-
-The following execution discipline is mandatory:
-
-1. Production Files/Git Changes Q3 gates always run;
-2. Agent reducer and metadata invariants are proven first at Q1/Q2 and headless E2E;
-3. Independent Agent PTY journeys run against the dedicated test harness once UI behavior is verified in-process;
-4. Project CI (`make ci`) executes both `make e2e` (all production Q3 scenarios) and the Agent Q4 gates (`make agent-e2e-tui`, `make agent-package-negative`) without weakening either.
-
-Adding Agent E2E cases may never rewrite or delete Files/Git Changes assertions to recover runtime budget.
-
-Agent Hook pipelines must first establish structured headless evidence proving emitter behavior, ACK handling, `EventId` correlation, and reducer/view convergence before running PTY presentation journeys. Terminal text alone proves only what was rendered, never that a Hook fired or IPC received the frame. Real-agent compatibility belongs to the dedicated G5 gate rather than the synthetic core E2E suite.
+Deterministic external-process journeys (such as `make test-navigation-real` using `latte-lens-lsp-test-helper` behind `navigation-test-support`, and fake-`herdr` argv protocol verification in `tests/send_agent_protocol.rs`) keep test doubles strictly out of default/release builds and never waive production-binary Q3 Files/Git Changes E2E gates.
 
 ## 8. Production PTY Harness Architecture
 
@@ -272,13 +259,11 @@ Only mutations explicitly performed by the test driver (or the single file saved
 CI mapping:
 
 - **Linux quality**: Q0–Q2 (`make fmt-check check lint test script-test`).
-- **Linux/macOS PTY**: Q3 (`make e2e`: Files, Git Changes, Search/Preview, Code Navigation, Tab Shell) plus required Agent Q4 journeys (`make agent-e2e-tui`, `make agent-package-negative`).
+- **Linux/macOS PTY**: Q3 (`make e2e`: Files, Git Changes, Search/Preview, Code Navigation, Tab Shell) and real framed-LSP cleanup (`make test-navigation-real`).
 - **Windows**: Q0–Q2 and Q5 package verification (`make package-smoke`); Q3 PTY is not claimed until ConPTY is continuously verified.
-- **Agent jobs**: Q4 synthetic Agent gates (`make agent-ci`) as defined in [Code Agent Observability Test Gates](./code-agent-observability-test-gates.md), running alongside rather than replacing the main Q3 PTY job.
-- **`make coverage-unit` (93% line floor)**: Denominator is governed by `UT_COVERAGE_IGNORE_REGEX` in `Makefile` (`(/agent/|/bin/agent_observability_harness\.rs$|/(app|content_safety|git|main|repo_graph|runtime|tree|ui)\.rs$)`). After filtering, the Q1 direct unit-test surface covers `clipboard.rs`, `config.rs`, `diff.rs`, `edit.rs`, `folding.rs`, `headless.rs`, `ipc.rs`, `lsp.rs`, `lsp_process.rs`, the target-compiled process backend (`lsp_process_unix.rs` or `lsp_process_windows.rs`), `navigation.rs`, `preview.rs` and `preview/*`, `search.rs`, `send_agent.rs`, `system_preview.rs`, `text_layout.rs`, `theme.rs`, and the shared test harness crate `crates/latte-term-test/src/*`.
-- **`make coverage-e2e` (85% line floor)**: Executes `scripts/coverage-e2e.sh` (production binary PTY `--scenario all`, all Rust integration test targets via `cargo test --all-features --locked --tests`, and the Agent PTY harness). Denominator is governed by `E2E_COVERAGE_IGNORE_REGEX` in `Makefile` (`(/crates/latte-term-test/|/agent/|/preview/|/bin/agent_observability_harness\.rs$|/(clipboard|content_safety|diff|git|headless|preview|repo_graph|runtime|search|system_preview|text_layout|tree)\.rs$)`). After filtering, the production PTY/E2E interaction surface covers `app.rs`, `config.rs`, `edit.rs`, `folding.rs`, `ipc.rs`, `lsp.rs`, `lsp_process.rs`, the target-compiled process backend, `main.rs`, `navigation.rs`, `send_agent.rs`, `theme.rs`, and `ui.rs`.
-- **`make coverage-agent` (80% line floor)**: Governed by `AGENT_COVERAGE_IGNORE_REGEX` in `Makefile` (`/crates/latte-term-test/|/src/(app|clipboard|content_safety|diff|folding|git|headless|lsp|lsp_process|lsp_process_unix|lsp_process_windows|main|navigation|preview|repo_graph|runtime|search|system_preview|text_layout|tree|ui)\.rs$|/src/(bin|preview)/`), measuring the complete synthetic Agent Core (`src/agent/**`) across G1–G3; new Agent modules must never be excluded to hold the floor.
-- **Coverage boundary notes**: `config.rs`, `edit.rs`, `headless.rs`, `ipc.rs`, `send_agent.rs`, and `theme.rs` are covered by the Q1/Q2/Q3 surfaces as configured in `Makefile` (`headless.rs` in Q1/Q2 and excluded from Q3 `E2E_COVERAGE_IGNORE_REGEX`; `config.rs`, `edit.rs`, `ipc.rs`, `send_agent.rs`, and `theme.rs` included in both Q1 and Q3 surfaces). Modules excluded from the line-floor denominators (`content_safety.rs`, `git.rs`, `repo_graph.rs`, `runtime.rs`, `tree.rs`, etc.) remain independently blocked by Q2 integration and contract tests. Format parsers in `preview/*` belong to Q1/Q2 rather than production PTY or Agent coverage denominators. `lsp_process_unix.rs` and `lsp_process_windows.rs` compile and report only on their respective targets and do not substitute for native Windows PR CI evidence. `make coverage` executes all three coverage gates sequentially.
+- **`make coverage-unit` (93% line floor)**: Denominator is governed by `UT_COVERAGE_IGNORE_REGEX` in `Makefile` (`/(app|content_safety|git|main|repo_graph|runtime|tree|ui)\.rs$`). After filtering, the Q1 direct unit-test surface covers `clipboard.rs`, `config.rs`, `diff.rs`, `edit.rs`, `folding.rs`, `headless.rs`, `ipc.rs`, `lsp.rs`, `lsp_process.rs`, the target-compiled process backend (`lsp_process_unix.rs` or `lsp_process_windows.rs`), `navigation.rs`, `preview.rs` and `preview/*`, `search.rs`, `send_agent.rs`, `system_preview.rs`, `text_layout.rs`, `theme.rs`, and the shared test harness crate `crates/latte-term-test/src/*`.
+- **`make coverage-e2e` (85% line floor)**: Executes `scripts/coverage-e2e.sh` (production binary PTY `--scenario all` and all Rust integration test targets via `cargo test --all-features --locked --tests`). Denominator is governed by `E2E_COVERAGE_IGNORE_REGEX` in `Makefile` (`(/crates/latte-term-test/|/preview/|/(clipboard|content_safety|diff|git|headless|preview|repo_graph|runtime|search|system_preview|text_layout|tree)\.rs$)`). After filtering, the production PTY/E2E interaction surface covers `app.rs`, `config.rs`, `edit.rs`, `folding.rs`, `ipc.rs`, `lsp.rs`, `lsp_process.rs`, the target-compiled process backend, `main.rs`, `navigation.rs`, `send_agent.rs`, `theme.rs`, and `ui.rs`.
+- **Coverage boundary notes**: `config.rs`, `edit.rs`, `headless.rs`, `ipc.rs`, `send_agent.rs`, and `theme.rs` are covered by the Q1/Q2/Q3 surfaces as configured in `Makefile` (`headless.rs` in Q1/Q2 and excluded from Q3 `E2E_COVERAGE_IGNORE_REGEX`; `config.rs`, `edit.rs`, `ipc.rs`, `send_agent.rs`, and `theme.rs` included in both Q1 and Q3 surfaces). Modules excluded from the line-floor denominators (`content_safety.rs`, `git.rs`, `repo_graph.rs`, `runtime.rs`, `tree.rs`, etc.) remain independently blocked by Q2 integration and contract tests. Format parsers in `preview/*` belong to Q1/Q2 rather than production PTY coverage denominators. `lsp_process_unix.rs` and `lsp_process_windows.rs` compile and report only on their respective targets and do not substitute for native Windows PR CI evidence. `make coverage` executes both coverage gates sequentially.
 - **Package**: Q5 (`make package-smoke`), verifying that release archives contain only the production binary and authorized assets.
 
 ## 11. Change-to-Gate Mapping
@@ -298,7 +283,6 @@ CI mapping:
 | `theme.rs` / `config.rs` (product config and themes) | Q1/Q2 config/theme unit tests + `make e2e-navigation` (`*-product-config`, `*theme*` cases) |
 | `navigation.rs` / `folding.rs` / `lsp*.rs` | Q1/Q2 navigation and LSP process tests + `make test-navigation-real` + `make e2e-navigation` |
 | `app.rs` / `ui.rs` | Q2 `TestBackend` + affected Files/Git/Search/Navigation/Tab Shell Q3 (`make e2e`) |
-| `agent/*` | Project Q0–Q2 + Code Agent dedicated gates (`make agent-ci`) |
 | CLI / release / package | `tests/cli_e2e.rs` + Q3 smoke (`make e2e`) + Q5 (`make script-test package-smoke`) |
 
 Pure internal refactors that preserve observable behavior do not require new PTY cases, but must still run all relevant existing Q3 scenarios. Any change to user-visible state, navigation, selection, diff/preview behavior, edit mode, error surfacing, or terminal lifecycle requires updating the corresponding E2E card.
@@ -307,7 +291,7 @@ Pure internal refactors that preserve observable behavior do not require new PTY
 
 ~~~text
 ID:
-Product domain: Files / Git Changes / Preview / Search / Code Navigation / Tab Shell / Agent / CLI
+Product domain: Files / Git Changes / Preview / Search / Code Navigation / Tab Shell / Send to Agent / CLI
 Invariant or user journey:
 Layer: Q1 / Q2 / Q3 / Q4 / Q5
 Fixture:

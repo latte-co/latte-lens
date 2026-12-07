@@ -12,10 +12,8 @@ license = "Apache-2.0"
 repository = "https://github.com/latte-co/latte-lens"
 
 [features]
-default = ["rich-media", "agent-observability", "tree-sitter-go", "tree-sitter-javascript", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-typescript"]
+default = ["rich-media", "tree-sitter-go", "tree-sitter-javascript", "tree-sitter-python", "tree-sitter-rust", "tree-sitter-typescript"]
 rich-media = ["dep:image", "dep:lopdf", "dep:quick-xml", "dep:zip"]
-agent-observability = []
-agent-observability-harness = ["agent-observability"]
 navigation-test-support = []
 tree-sitter-go = ["dep:tree-sitter-go"]
 tree-sitter-javascript = ["dep:tree-sitter-javascript"]
@@ -26,11 +24,6 @@ tree-sitter-typescript = ["dep:tree-sitter-typescript"]
 [[bin]]
 name = "latte-lens"
 path = "src/main.rs"
-
-[[bin]]
-name = "latte-lens-agent-harness"
-path = "src/bin/agent_observability_harness.rs"
-required-features = ["agent-observability-harness"]
 
 [[bin]]
 name = "latte-lens-lsp-test-helper"

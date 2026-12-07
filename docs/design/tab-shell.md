@@ -12,7 +12,7 @@ browser/reader views remain outside the scope of this document.
 ## 1. Overview
 
 The legacy shell used a single tree / content layout: `TreeScope`
-(`AllFiles` / `GitChanges` / `Agents`) switched the tree-pane projection while
+(`AllFiles` / `GitChanges`) switched the tree-pane projection while
 the content pane held only one content state. The tab shell turns each context
 into an independent tab container (with the tree sidebar defaulting to the right
 side via `TreeSide::Right`, collapsible via `Ctrl+B`, and dockable left or
@@ -26,9 +26,8 @@ right in `~/.latte/lens/state/layout.json`):
   file opening.
 - Projection kinds map to tab kinds: `Files` (workspace tree, including
   re-rooted, single-file, and detached preview views), `Review` (Git changes),
-  `Search` (currently opens the workspace text search popup bridge), and `Chat`
-  (feature-gated read-only Agent session observation). Terminal and Browser tabs
-  are out of scope here.
+  and `Search` (currently opens the workspace text search popup bridge).
+  Terminal and Browser tabs are out of scope here.
 - Shared workspace datasets and background runtimes remain global singletons;
   tabs own only per-context view and content state.
 
@@ -41,7 +40,7 @@ user wants to switch between can remain open side by side as its own tab.
    Interactive terminals and outbound write surfaces require separate designs
    and safety reviews.
 2. **Background runtime model unchanged**: `WorkerRuntime`, `SearchRuntime`,
-   `NavigationRuntime`, and `AgentRuntime` remain global singletons; tabs route
+   and `NavigationRuntime` remain global singletons; tabs route
    requests and reject stale completions via generation/epoch counters rather
    than spawning per-tab threads.
 3. **Bounded, non-blocking traversal unchanged**: the 50,000-entry cap,
@@ -49,9 +48,9 @@ user wants to switch between can remain open side by side as its own tab.
    stale-generation guards all remain intact.
 4. **Pure rendering**: rendering functions perform no file I/O, PATH lookups,
    process spawns, or blocking locks, and preserve foreground-only styling.
-5. **Coverage and E2E floors never regress**: UT >= 93% (Q1 direct surface),
-   production PTY E2E >= 85%, Agent Core >= 80%; Files and Git Changes user
-   journeys remain blocking production-binary E2E gates.
+5. **Coverage and E2E floors never regress**: UT >= 93% (Q1 direct surface) and
+   production PTY E2E >= 85%; Files and Git Changes user journeys remain
+   blocking production-binary E2E gates.
 6. **Canonical keymap discipline**: `docs/design/keyboard-shortcuts.md` remains
    the single source of truth; shortcut changes update that document,
    `docs/usage.md` controls, and footer help text in lockstep.
@@ -87,7 +86,7 @@ The refactor anchored directly onto existing seams in `src/app.rs` and
   (`navigation_picker` > `preview_find` > `search`); the `+` new-tab menu and
   `⌘P` palette extend the same pattern as global popups.
 - **Global shared datasets**: `all_entries`, `changed_entries`, `repo_graph`,
-  repo/branch/count metadata, `tree_epoch`, the four background runtimes, and
+  repo/branch/count metadata, `tree_epoch`, the three background runtimes, and
   `ui_regions` remain global.
 
 ### 3.2 Projection Switching Mechanics
@@ -106,14 +105,6 @@ a refresh when entering Git Changes. Tab switching absorbed this lifecycle.
 - **Mouse dispatch (`handle_mouse`)**: isomorphic to keyboard precedence—active
   popups first, then base-layer hitboxes.
 
-### 3.4 Read-Only Agent Observation Projection
-
-`AgentViewState` holds `BoundedVec<AgentViewSession, MAX_VIEW_SESSIONS=256>`,
-where each `AgentViewSession` carries session key, subject, lifecycle, activity,
-freshness, and change/artifact/turn counters—serving directly as projection
-rows for `Chat` tabs. `ObservationProvider` intentionally exposes only
-read-only `discover`/`probe`/`snapshot`/`next_event` methods.
-
 ## 4. Implemented Data Model
 
 ### 4.1 Tab Identity and Kind
@@ -125,16 +116,14 @@ pub enum TabKind {
     Files,
     Review,
     Search,
-    #[cfg(feature = "agent-observability")]
-    Chat,
 }
 ```
 
 `TabId` is monotonically allocated by `App` and never reused. Tab titles are
 derived automatically from kind and context: `Files` tabs display the workspace
 root directory name (or re-rooted directory / single-file / detached-file name),
-while `Review`, `Search`, and `Chat` tabs use their kind labels (`"Review"`,
-`"Search"`, `"Chat"`). Manual renaming is not part of this design.
+while `Review` and `Search` tabs use their kind labels (`"Review"`,
+`"Search"`). Manual renaming is not part of this design.
 
 ### 4.2 Tab Structure
 
@@ -169,11 +158,11 @@ pub struct FilesProjection {
 `ContentState` encapsulates the content field cluster from §3.1 together with
 `edit: Option<EditSession>`, `navigation_caret`, `navigation_hover_highlight`,
 and `navigation_target_highlight` so `ContentState::default()` replaces ad-hoc
-field resets. `Review`, `Search`, and `Chat` tabs share `Tab` and `ContentState`
-while continuing to project global `git_changes_*` / `visible_git_rows`,
-`search`, and `agent_selection` / `agent_view` state on `App` (with
-`open_tab(TabKind::Search)` bridging directly to the global text-search popup
-until dedicated per-tab search projections are split out).
+field resets. `Review` and `Search` tabs share `Tab` and `ContentState`
+while continuing to project global `git_changes_*` / `visible_git_rows` and
+`search` state on `App` (with `open_tab(TabKind::Search)` bridging directly to
+the global text-search popup until dedicated per-tab search projections are
+split out).
 
 ### 4.3 State Ownership Matrix
 
@@ -181,14 +170,13 @@ until dedicated per-tab search projections are split out).
 | --- | --- | --- |
 | Content field cluster, `edit: Option<EditSession>`, per-tab nav highlights | `Tab.content` | Content pane belongs to the tab |
 | `FilesProjection` (`selection`, `expansion`, `visible_rows`, `view_root`, `single_file`, `detached_file`), `tree_state`, `panel_width: Option<u16>` | `Tab` | Per-tab file-tree projection and divider override |
-| `git_changes_selection`, `git_changes_expansion`, `git_rows`, `visible_git_rows`, `agent_selection` | Global (`App`) | Shared across `Review` / `Chat` views synced through `tree_scope` |
+| `git_changes_selection`, `git_changes_expansion`, `git_rows`, `visible_git_rows` | Global (`App`) | Shared across `Review` views synced through `tree_scope` |
 | `preview_find`, `navigation_picker`, `search`, `send_to_agent`, `tree_context_menu` | Global (`App`) | Active modal overlays bound to the active tab and cleared/invalidated on switch |
 | `fold_cache` | Global | Keyed by `ContentIdentity`; shared across tabs |
 | `all_entries`, `changed_entries`, `repo_graph`, repo status, `tree_epoch` | Global | Canonical scan data shared by all tabs |
-| Four runtimes and generation slots | Global | Preserves singleton worker model (Boundary 2) |
+| Three runtimes and generation slots | Global | Preserves singleton worker model (Boundary 2) |
 | Navigation history (back/forward) | Global | Keyed by content identity for continuous cross-tab history |
 | LSP sources and document versions | Global | LSP sessions are workspace-scoped |
-| Agent runtime/state/view | Global | `Chat` tab projects the global observation state |
 | `ui_regions`, `tree_side`, `tree_hidden`, theme, config, clipboard status, quit confirmation | Global | Shell-level UI and persisted layout state |
 | `+` new-tab menu / `⌘P` palette | Global popup | Operates across the workspace and tab collection |
 
@@ -262,7 +250,7 @@ Canonical keymap changes (synchronized in `docs/design/keyboard-shortcuts.md`):
 | Key | Pre-Tab Behavior | Landed Tab Shell Behavior |
 | --- | --- | --- |
 | `Ctrl+P` | File search popup | `⌘P` palette (tab switching + file opening) |
-| `Ctrl+N` | *(none)* | `+` new-tab menu (`Files` / `Review` / `Search` / `Chat`) |
+| `Ctrl+N` | *(none)* | `+` new-tab menu (`Files` / `Review` / `Search`) |
 | `Ctrl+W` | *(none)* | Close active tab (last tab cannot be closed) |
 | `Tab` / `Shift+Tab` | Cycle scope | Cycle open tabs |
 | `1`–`9` | `1`/`2`/`3` selected scope | Switch directly to the Nth open tab |
@@ -293,9 +281,8 @@ handles direct tab switching).
 ### Phase 2 — Multi-Tab Shell, Projections, and E2E Gate (Landed)
 
 1. Implemented the `+` new-tab menu (`Ctrl+N`) supporting `Files`, `Review`,
-   `Search`, and feature-gated `Chat` tabs with `MAX_OPEN_TABS` enforcement.
-2. Migrated Git Changes into `Review` tabs (preserving forced refresh on entry)
-   and Agent sessions into read-only `Chat` tabs.
+   and `Search` tabs with `MAX_OPEN_TABS` enforcement.
+2. Migrated Git Changes into `Review` tabs (preserving forced refresh on entry).
 3. Implemented the `⌘P` palette (`Ctrl+P`), `Ctrl+W` tab closing, `1`–`9`
    direct tab switching, and `Tab`/`Shift+Tab` tab cycling.
 4. Added `TabKind::Search` bridging into the centered Workspace Text search
@@ -311,8 +298,7 @@ handles direct tab switching).
 - **Terminal tab (PTY)**: write/execution surface requiring its own design and
   read-only boundary review.
 - **Outbound agent sending**: landed separately as a standalone feature in
-  [send-to-agent.md](./send-to-agent.md) rather than mutating
-  `ObservationProvider`.
+  [send-to-agent.md](./send-to-agent.md).
 - **Browser / Reader tab**: future independent design.
 
 ## 8. Test Gates
@@ -328,8 +314,8 @@ handles direct tab switching).
 - **Production PTY E2E**: `make e2e-tab-shell` exercises tab open, switch,
   close, and the `⌘P` palette on the production binary, complementing the
   blocking `files` and `git-changes` journeys.
-- **Coverage floors**: 93% UT / 85% E2E / 80% Agent Core maintained without
-  weakening or deleting timing or safety tests.
+- **Coverage floors**: 93% UT / 85% E2E maintained without weakening or
+  deleting timing or safety tests.
 
 ## 9. Open Questions and Design Notes
 
