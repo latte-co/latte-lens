@@ -45,7 +45,6 @@ While the 35 existing production PTY scenarios in `scripts/e2e/` transition incr
 ```sh
 make e2e-self-test
 make e2e
-make agent-e2e-tui
 ```
 
 Harness rules shared with the Rust driver:

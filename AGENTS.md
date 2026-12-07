@@ -8,9 +8,9 @@ Latte Lens is a read-only terminal repository viewer built for multi-agent termi
 - **Language & Toolchain**: Rust 2024 edition on stable Rust, MSRV `1.88`.
 - **UI & Content Stack**: Ratatui `0.30` (Crossterm backend), Clap `4.5`, system Git CLI, `ignore` + `regex`, Syntect + Two-Face, `pulldown-cmark`, `tree-sitter` (Rust, Go, JavaScript, TypeScript, Python), and `lsp-types`.
 - **Feature Flags**:
-  - `default` enables `rich-media`, `agent-observability`, and all five `tree-sitter-*` language grammars (`go`, `javascript`, `python`, `rust`, `typescript`).
+  - `default` enables `rich-media` and all five `tree-sitter-*` language grammars (`go`, `javascript`, `python`, `rust`, `typescript`).
   - `rich-media` gates built-in PNG/JPEG/GIF/WebP, PDF, and DOCX previews (`image`, `lopdf`, `quick-xml`, `zip`). Library embedders using `HeadlessWorkspace` can disable defaults (`default-features = false`). `make check` verifies `--workspace --all-targets --all-features --locked`, `latte-lens` with `--no-default-features`, and `latte-term-test` with `--no-default-features`.
-  - `agent-observability-harness` builds the test-only `latte-lens-agent-harness` binary; `navigation-test-support` builds the test-only `latte-lens-lsp-test-helper` binary. Neither may enter release packages.
+  - `navigation-test-support` builds the test-only `latte-lens-lsp-test-helper` binary, which may never enter release packages.
 - **Release Targets**: Linux x86_64/ARM64 (musl), macOS x86_64/Apple Silicon, and Windows x86_64 (Windows ARM64 is not packaged).
 - **Large Workspaces**: Treat large workspaces as normal operating conditions, not drive-root special cases. Startup scans at most two path components, deeper directories load one level at a time lazily, each traversal is capped at 50,000 entries, and text-search inventory builds lazily on the first text query.
 
@@ -18,9 +18,9 @@ Latte Lens is a read-only terminal repository viewer built for multi-agent termi
 
 | Path | Responsibility |
 | --- | --- |
-| `src/main.rs` | CLI parsing (`latte-lens [path]`, `--attach`, `ps`, `hook`, `hooks`), config load, and terminal lifecycle. |
-| `src/lib.rs` | Public library exports (`agent`, `app`, `config`, `diff`, `git`, `headless`, `ipc`, `navigation`, `preview`, `repo_graph`, `send_agent`, `theme`, `tree`, `ui`) and test env isolation helpers. |
-| `src/app.rs` | Tabbed shell (`Files`/`Review`/`Search`/`Chat`), focus, keyboard/mouse input routing, modal popups, and background completion reducers. |
+| `src/main.rs` | CLI parsing (`latte-lens [path]`, `--attach`, `ps`), config load, and terminal lifecycle. |
+| `src/lib.rs` | Public library exports (`app`, `config`, `diff`, `git`, `headless`, `ipc`, `navigation`, `preview`, `repo_graph`, `send_agent`, `theme`, `tree`, `ui`) and test env isolation helpers. |
+| `src/app.rs` | Tabbed shell (`Files`/`Review`/`Search`), focus, keyboard/mouse input routing, modal popups, and background completion reducers. |
 | `src/runtime.rs` | Dedicated background I/O worker for scans, Git diffs, previews, external-open dispatch, send-to-agent tasks, and generation-gated stale rejection. |
 | `src/tree.rs` | Bounded two-level workspace scans and on-demand single-level directory expansion. |
 | `src/search.rs` | Lazy, cancellable search inventory and streaming file/text search. |
@@ -44,13 +44,10 @@ Latte Lens is a read-only terminal repository viewer built for multi-agent termi
 | `src/text_layout.rs` | Visual line wrapping, four-column tab stops, and grapheme-safe screen-to-source coordinate mapping. |
 | `src/clipboard.rs` | Native clipboard adapters and OSC 52 terminal fallback. |
 | `src/ui.rs` | Pure Ratatui layout/rendering and mouse hit-region calculation (zero filesystem/process I/O). |
-| `src/agent/` | Vendor-neutral Code Agent observability core, five approved observers (`codex`, `claude`, `opencode`, `traex`, `herdr`), transactional `hook_setup.rs`, metadata store, and local IPC. |
-| `src/bin/agent_observability_harness.rs` | Feature-gated synthetic PTY harness binary (`agent-observability-harness`). |
 | `crates/latte-term-test/` | Shared headless-terminal testing crate (`vt100` screen, paired DEC/Kitty mode ledger, Unix `local-pty`, SVG/asciicast v2) consumed in `[dev-dependencies]` by `latte-lens`, `latte-code`, and `latte-work-server` (zero production deps). |
-| `integrations/` | Bundled integration assets (`opencode/latte-lens.js`, `traex/hooks.json`). |
-| `tests/` | Unit/contract/integration/CLI/LSP/Herdr/send-to-agent/headless test suites and `support/lsp_test_helper.rs`. |
+| `tests/` | Unit/contract/integration/CLI/LSP/send-to-agent/headless test suites and `support/lsp_test_helper.rs`. |
 | `benches/tree_scan.rs` | Criterion benchmark for workspace tree scanning. |
-| `scripts/` | POSIX PTY E2E harness (`e2e_tui.py`, `agent_e2e_tui.py`, `e2e/`), installer/package tests, and release builders. |
+| `scripts/` | POSIX PTY E2E harness (`e2e_tui.py`, `e2e/`), installer/package tests, and release builders. |
 | `.github/workflows/` | `ci-pr.yml` quality/coverage/MSRV/Windows gates and `release.yml` tag-driven cross-platform releases. |
 | `docs/` | English-only design, integration, testing, and engineering documentation (indexed in `docs/README.md`). |
 
@@ -65,19 +62,16 @@ Run commands from the repository root (inside an explicit feature worktree). Cle
 | `make setup` | Install `rustfmt`, `clippy`, `llvm-tools-preview`, and `cargo-llvm-cov`. |
 | `cargo run -- /path/to/workspace` | Launch Latte Lens against a directory or regular file (defaults to `.`). |
 | `make build` / `make release` | Build debug or optimized release binary (`--locked`). |
-| `make ci` | Full local handoff gate: `fmt-check`, `check`, `lint`, `test`, `script-test`, `e2e`, `agent-e2e-tui`, `agent-package-negative`. |
-| `make coverage` | Run all three independent coverage gates (`coverage-unit` ≥ 93%, `coverage-e2e` ≥ 85%, `coverage-agent` ≥ 80%). |
+| `make ci` | Full local handoff gate: `fmt-check`, `check`, `lint`, `test`, `script-test`, `e2e`. |
+| `make coverage` | Run both independent coverage gates (`coverage-unit` ≥ 93%, `coverage-e2e` ≥ 85%). |
 | `make test-term-harness` | Run shared `latte-term-test` crate unit tests (all-features & `--no-default-features`) and Rust PTY E2E smoke (`tests/e2e_pty_term_test.rs`). |
 | `make test-navigation-real` | Run real framed-LSP and process-tree cleanup integration journeys (`navigation-test-support`). |
 | `make e2e` | Run all production POSIX PTY E2E groups (`e2e-files`, `e2e-git`, `e2e-search`, `e2e-navigation`, `e2e-tab-shell`). |
-| `make agent-ci` | Run all synthetic Agent observability gates (`agent-ut`, `agent-contract`, `agent-harness-self-test`, `agent-e2e-hook`, `agent-e2e`, `agent-e2e-tui`, `agent-package-negative`). |
 | `make bench` | Run Criterion benchmarks (`--locked`). |
 | `make package-smoke` | Build and verify the current platform's release archive and SHA-256 checksum. |
 | `make clean` | Remove `target/` and `dist/` artifacts. |
 
-Narrow iteration targets: `make fmt`, `make fmt-check`, `make check`, `make lint`, `make test`, `make script-test`, `make e2e-self-test`, `make e2e-files`, `make e2e-git`, `make e2e-search`, `make e2e-navigation`, `make e2e-tab-shell`, `make coverage-unit`, `make coverage-e2e`, `make coverage-agent`, `make coverage-html`.
-
-Optional manual real-agent canaries (not run in CI): `make codex-hooks-canary`, `make claude-hooks-canary`, `make opencode-plugin-canary`, `make traex-hooks-canary TRAEX_BIN=/path/to/traex`, `make herdr-snapshot-canary` (requires `HERDR_ENV=1` and `HERDR_SOCKET_PATH`).
+Narrow iteration targets: `make fmt`, `make fmt-check`, `make check`, `make lint`, `make test`, `make script-test`, `make e2e-self-test`, `make e2e-files`, `make e2e-git`, `make e2e-search`, `make e2e-navigation`, `make e2e-tab-shell`, `make coverage-unit`, `make coverage-e2e`, `make coverage-html`.
 
 ## 4. Testing Instructions
 
@@ -107,7 +101,7 @@ Cover invariants at the boundary being changed:
 - **Code navigation & LSP**: UTF-16 `LineIndex`, URI/dependency-root safety, JSON preflight + payload permits, executable trust checks, and process-tree cleanup (`make test-navigation-real`).
 - **PTY harness & terminal evidence**: Follow `docs/testing/headless-terminal-harness.md`. `tests/e2e_pty_term_test.rs` is POSIX-only and runs inside `make test` (CI's Linux `test` job); run `make test-term-harness` for the crate tests plus that test alone.
 - **IPC & headless**: Unix socket handshake, routing precedence, detached single-file tabs, `HeadlessWorkspace` workspace-relative path enforcement, and `--no-default-features` compilation.
-- **Code Agent & Send to Agent**: Follow `docs/testing/code-agent-observability-test-gates.md`—keep C0–C2 tests synthetic, keep fake/default decoders out of the production registry, lock `herdr` argv allowlists, and test reducers below PTY level.
+- **Send to Agent**: Keep fake providers strictly test-only (`App::with_agent_provider`), lock `herdr` argv allowlists and non-submitting draft semantics (`tests/send_agent_protocol.rs`), and test picker reducers below PTY level (`tests/send_to_agent_integration.rs`).
 - **Installer & release**: Run `make script-test`; run `make package-smoke` when archive layout, checksums, or packaging scripts change.
 
 Follow `docs/testing/test-gates.md`. Never weaken, skip, or delete timing, safety, or coverage gates to make a build pass.
@@ -178,7 +172,7 @@ Style::default().fg(theme.accent).bg(Color::Black)
 ### ⚠️ Ask First
 
 - Adding or upgrading dependencies, raising MSRV (`1.88`), changing supported platforms, or altering CLI/public library APIs (`HeadlessWorkspace`, `PreviewProvider`, `AppOptions`).
-- Changing the two-level startup policy, traversal/search/preview/LSP caps, cancellation semantics, coverage floors (`93%` / `85%` / `80%`), or executable/external-open security boundaries.
+- Changing the two-level startup policy, traversal/search/preview/LSP caps, cancellation semantics, coverage floors (`93%` / `85%`), or executable/external-open security boundaries.
 - Introducing a preview provider or external integration that bypasses `open_regular()` or spawns unbounded subprocesses.
 - Changing package contents, installer verification, release workflows, or version/tag state.
 - Committing, pushing, opening PRs, publishing releases, or deleting non-cache local artifacts unless explicitly requested.
@@ -189,7 +183,7 @@ Style::default().fg(theme.accent).bg(Color::Black)
 - Follow symlinks in Git Changes, Dependency Source, or `HeadlessWorkspace::load_preview`, or open FIFOs, sockets, devices, or Windows reparse points for content reads.
 - Perform filesystem I/O, PATH lookup, or subprocess spawning in `src/ui.rs` rendering.
 - Add unbounded recursive traversal, eager startup text-search indexing, shell-interpolated subprocess calls, or global/panel background colors.
-- Register fake, synthetic, or default decoders in the production Code Agent adapter registry, or ship test harnesses (`latte-lens-agent-harness`, `latte-lens-lsp-test-helper`) in default/release builds.
+- Ship test harnesses (`latte-lens-lsp-test-helper`) in default/release builds, or register fake `AgentTargetProvider` implementations in production code paths.
 - Hand-edit or commit generated artifacts (`target/`, `dist/`, `log/`, `.oh-my-code/`, `__pycache__/`, `*.profraw`) or weaken safety/coverage tests.
 
 ## 8. Related Documentation
@@ -197,11 +191,9 @@ Style::default().fg(theme.accent).bg(Color::Black)
 - [README.md](README.md) — product overview, installation, CLI/IPC, controls, configuration, library embedding, engineering commands, and release flow.
 - [docs/README.md](docs/README.md) — complete English index of design, integration, testing, and engineering documentation.
 - [docs/design/code-navigation.md](docs/design/code-navigation.md) — LSP architecture, executable trust boundary, UTF-16/URI safety, and Win32/Unix process-tree cleanup.
-- [docs/design/code-agent-observability.md](docs/design/code-agent-observability.md) — vendor-neutral Code Agent observability architecture and phased design.
-- [docs/design/herdr-observation-provider.md](docs/design/herdr-observation-provider.md) — Herdr read-only snapshot provider and Hook evidence arbitration.
+- [docs/design/send-to-agent.md](docs/design/send-to-agent.md) — Outbound `Ctrl+E` selection handoff (`AgentTargetProvider`, `HerdrProvider`) without auto-submission.
 - [docs/design/keyboard-shortcuts.md](docs/design/keyboard-shortcuts.md) — canonical keymap, scope conventions, and footer priority rules.
 - [docs/design/preview-providers.md](docs/design/preview-providers.md) — `PreviewProvider` contract, symlink policies, and Markdown/rich-media providers.
 - [docs/testing/test-gates.md](docs/testing/test-gates.md) — project-wide Q0–Q5 UT, integration, and production PTY E2E gates.
 - [docs/testing/headless-terminal-harness.md](docs/testing/headless-terminal-harness.md) — shared `crates/latte-term-test` crate contract, `scripts/e2e/` transition bridge, and visual/asciicast exports.
-- [docs/testing/code-agent-observability-test-gates.md](docs/testing/code-agent-observability-test-gates.md) — synthetic UT, contract, headless E2E, and PTY E2E gates for Code Agent observability.
 - [LICENSE](LICENSE) — Apache License 2.0 terms.

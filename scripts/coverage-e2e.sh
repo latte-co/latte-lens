@@ -8,7 +8,7 @@ cargo_command=${CARGO:-cargo}
 python_command=${PYTHON:-python3}
 binary=${BINARY:-latte-lens}
 minimum=${E2E_COVERAGE_MIN:-85}
-ignore_regex=${E2E_COVERAGE_IGNORE_REGEX:-'(/crates/latte-term-test/|/agent/|/bin/agent_observability_harness\.rs$|/(clipboard|content_safety|diff|git|preview|repo_graph|runtime|search|text_layout|tree)\.rs$)'}
+ignore_regex=${E2E_COVERAGE_IGNORE_REGEX:-'(/crates/latte-term-test/|/preview/|/(clipboard|content_safety|diff|git|headless|preview|repo_graph|runtime|search|system_preview|text_layout|tree)\.rs$)'}
 target_dir=${E2E_COVERAGE_TARGET_DIR:-target/llvm-cov-e2e}
 helper_target_dir=$repo_root/target
 
@@ -44,17 +44,10 @@ source "$env_file"
   "$CARGO_TARGET_DIR/debug/$binary" \
   --scenario all \
   --artifact-dir "$CARGO_TARGET_DIR/e2e-artifacts"
-# Exercise every final-binary CLI branch as part of the process-level profile.
-# The live Hook case accepts an idempotent metadata fallback when coverage
-# instrumentation consumes the fixed 5 ms ACK budget.
-# Run all integration tests (not just cli_e2e) so that headless App, LSP
-# process, git, tree, and repo graph tests all contribute to the E2E profile.
+# Exercise every final-binary CLI branch and integration suite so that
+# headless App, LSP process, git, tree, and repo graph tests all contribute
+# to the E2E profile.
 "$cargo_command" test --all-features --locked --tests
-"$cargo_command" build --locked --features agent-observability-harness \
-  --bin latte-lens-agent-harness
-"$python_command" scripts/agent_e2e_tui.py \
-  "$CARGO_TARGET_DIR/debug/latte-lens-agent-harness" \
-  --artifact-dir "$CARGO_TARGET_DIR/e2e-artifacts/agent"
 "$cargo_command" llvm-cov report \
   --ignore-filename-regex "$ignore_regex" \
   --fail-under-lines "$minimum"

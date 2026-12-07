@@ -30,11 +30,11 @@ need() {
 
 usage() {
   cat <<'EOF'
-Install Latte Lens and optionally configure supported Code Agent hooks.
+Install Latte Lens.
 
 Usage: install.sh [-y|--yes]
 
-  -y, --yes  Install user-level hooks without prompting.
+  -y, --yes   Accepted for compatibility; installation is non-interactive.
   -h, --help  Show this help.
 EOF
 }
@@ -216,36 +216,6 @@ install_release() {
       printf '\n  export PATH="%s:$PATH"\n\n' "$INSTALL_DIR"
       ;;
   esac
-
-  setup_hooks "$destination"
-}
-
-setup_hooks() {
-  destination=$1
-  install_hooks=$YES
-  if [ "$install_hooks" -ne 1 ]; then
-    if [ -t 2 ] && [ -r /dev/tty ]; then
-      printf 'Configure Latte Lens hooks for detected Code Agents? [y/N] ' > /dev/tty
-      answer=
-      IFS= read -r answer < /dev/tty || true
-      case "$answer" in
-        y|Y|yes|YES|Yes) install_hooks=1 ;;
-      esac
-    fi
-  fi
-
-  if [ "$install_hooks" -ne 1 ]; then
-    warn "Code Agent hooks were not configured; run '$destination hooks setup' later"
-    return 0
-  fi
-
-  log "configuring user-level Code Agent hooks"
-  if "$destination" hooks setup; then
-    log "configured Code Agent hooks"
-  else
-    warn "hook setup failed; the binary remains installed and modified configs were rolled back"
-    return 1
-  fi
 }
 
 main() {

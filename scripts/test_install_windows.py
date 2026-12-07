@@ -157,7 +157,7 @@ class WindowsInstallTests(unittest.TestCase):
             self.assertIn(f"/api/releases/tags/{self.tag}", server.requests)
             self.assertNotIn("/api/releases/latest", server.requests)
 
-    def test_yes_environment_runs_user_level_traex_hook_setup(self) -> None:
+    def test_yes_environment_is_accepted_without_touching_agent_configs(self) -> None:
         with fixture_server() as server:
             server.responses[f"/api/releases/tags/{self.tag}"] = (
                 200,
@@ -175,10 +175,8 @@ class WindowsInstallTests(unittest.TestCase):
             result = self.run_installer(environment, server)
 
             self.assertEqual(result.returncode, 0, result.stderr)
-            hooks = hooks_path.read_text(encoding="utf-8")
-            self.assertIn('"other": true', hooks)
-            self.assertIn("bytedance/traex-hook", hooks)
-            self.assertIn("configured Code Agent hooks", result.stdout)
+            self.assertEqual(hooks_path.read_text(encoding="utf-8"), '{"other":true}')
+            self.assertNotIn("hooks", result.stdout)
 
 
 if __name__ == "__main__":
