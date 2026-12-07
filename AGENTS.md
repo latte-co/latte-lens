@@ -47,8 +47,9 @@ Latte Lens is a read-only terminal repository viewer built for multi-agent termi
 | `crates/latte-term-test/` | Shared headless-terminal testing crate (`vt100` screen, paired DEC/Kitty mode ledger, Unix `local-pty`, SVG/asciicast v2) consumed in `[dev-dependencies]` by `latte-lens`, `latte-code`, and `latte-work-server` (zero production deps). |
 | `tests/` | Unit/contract/integration/CLI/LSP/send-to-agent/headless test suites and `support/lsp_test_helper.rs`. |
 | `benches/tree_scan.rs` | Criterion benchmark for workspace tree scanning. |
-| `scripts/` | POSIX PTY E2E harness (`e2e_tui.py`, `e2e/`), installer/package tests, and release builders. |
-| `.github/workflows/` | `ci-pr.yml` quality/coverage/MSRV/Windows gates and `release.yml` tag-driven cross-platform releases. |
+| `scripts/` | POSIX PTY E2E harness (`e2e_tui.py`, `e2e/`), GitHub Pages static builder (`build_pages.py`), installer/package tests, and release builders. |
+| `.github/workflows/` | `ci-pr.yml` quality/coverage/MSRV/Windows gates, `release.yml` tag-driven cross-platform releases, and `pages.yml` GitHub Pages deployment. |
+| `site/` | Static GitHub Pages landing page, styles, interactive controls, and vector demo SVGs assembled with `docs/` by `scripts/build_pages.py`. |
 | `docs/` | English-only design, integration, testing, and engineering documentation (indexed in `docs/README.md`). |
 
 Generated or local-only paths (`target/`, `dist/`, `log/`, `.oh-my-code/`, `__pycache__/`, `*.profraw`) are never project source.
@@ -68,6 +69,7 @@ Run commands from the repository root (inside an explicit feature worktree). Cle
 | `make test-navigation-real` | Run real framed-LSP and process-tree cleanup integration journeys (`navigation-test-support`). |
 | `make e2e` | Run all production POSIX PTY E2E groups (`e2e-files`, `e2e-git`, `e2e-search`, `e2e-navigation`, `e2e-tab-shell`). |
 | `make bench` | Run Criterion benchmarks (`--locked`). |
+| `make pages-build` | Build and verify the static GitHub Pages site under `target/pages`. |
 | `make package-smoke` | Build and verify the current platform's release archive and SHA-256 checksum. |
 | `make clean` | Remove `target/` and `dist/` artifacts. |
 

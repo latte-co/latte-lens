@@ -1,0 +1,620 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Latte Lens — Read-only terminal repository viewer for multi-agent workflows</title>
+    <meta
+      name="description"
+      content="Fast, read-only Rust TUI for inspecting multi-repo Git diffs, safe code and media previews, lazy LSP navigation, opt-in atomic edit, and non-submitting agent draft handoff."
+    />
+    <meta property="og:title" content="Latte Lens — See what your agents are changing" />
+    <meta
+      property="og:description"
+      content="Read-only Rust TUI for multi-repo Git review, safe previews, lazy LSP navigation, and non-submitting Send to Agent."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:image" content="./assets/latte-lens-architecture.png" />
+    <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script>
+      (() => {
+        const saved = localStorage.getItem('latte-lens-theme-v2');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+        }
+      })();
+    </script>
+  </head>
+  <body data-site-root="./">
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="brand-link" href="./">
+          <img class="brand-mark" src="./assets/logo.svg" alt="Latte Lens logo" width="22" height="22" />
+          <span>latte-lens</span>
+          <span class="version-tag">v{{VERSION}}</span>
+        </a>
+
+        <nav class="site-nav" aria-label="Primary navigation">
+          <a class="nav-link" href="#review">Workflows</a>
+          <a class="nav-link" href="#architecture">Architecture</a>
+          <a class="nav-link" href="#keymap">Keymap</a>
+          <a class="nav-link" href="./docs/usage/">Docs</a>
+          <a class="nav-link" href="https://github.com/latte-co/latte-lens" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+
+        <div class="header-actions">
+          <button type="button" class="icon-btn" data-search-open aria-label="Search documentation">
+            <span>Search</span>
+            <kbd>⌘K</kbd>
+          </button>
+          <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch theme">
+            <span data-theme-label>Dark</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container">
+          <div class="hero-header">
+            <div class="hero-identity">
+              <h1 class="hero-title">See what your agents are changing.</h1>
+              <p class="hero-lead">
+                Read-only Rust TUI for multi-repo Git review, safe previews, lazy LSP navigation, and non-submitting
+                agent handoff—rendered foreground-only so it inherits your terminal theme.
+              </p>
+            </div>
+            <div class="hero-meta-links">
+              <div class="hero-quick-links">
+                <a class="text-action" href="./docs/usage/">User Guide →</a>
+                <a
+                  class="text-action"
+                  href="https://github.com/latte-co/latte-lens/releases/tag/v{{VERSION}}"
+                  target="_blank"
+                  rel="noreferrer"
+                >v{{VERSION}}</a>
+                <a
+                  class="text-action"
+                  href="https://github.com/latte-co/latte-lens"
+                  target="_blank"
+                  rel="noreferrer"
+                >GitHub ↗</a>
+              </div>
+              <span class="hero-platforms">Rust 2024 · macOS · Linux (musl) · Windows · Apache-2.0</span>
+            </div>
+          </div>
+
+          <div class="install-strip" data-install-box>
+            <div class="install-switch" role="tablist" aria-label="Install methods">
+              <button
+                type="button"
+                class="switch-btn is-active"
+                role="tab"
+                data-install-tab
+                data-prompt="$"
+                data-cmd="curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | sh"
+              >sh</button>
+              <button
+                type="button"
+                class="switch-btn"
+                role="tab"
+                data-install-tab
+                data-prompt="PS>"
+                data-cmd="irm https://raw.githubusercontent.com/latte-co/latte-lens/main/install.ps1 | iex"
+              >ps1</button>
+              <button
+                type="button"
+                class="switch-btn"
+                role="tab"
+                data-install-tab
+                data-prompt="$"
+                data-cmd="curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | LATTE_LENS_VERSION=v{{VERSION}} sh"
+              >v{{VERSION}}</button>
+              <button
+                type="button"
+                class="switch-btn"
+                role="tab"
+                data-install-tab
+                data-prompt="$"
+                data-cmd="cargo install --git https://github.com/latte-co/latte-lens --tag v{{VERSION}} --locked"
+              >cargo</button>
+            </div>
+            <pre class="install-cmd"><code data-install-code></code></pre>
+            <button type="button" class="copy-btn" data-install-copy>Copy</button>
+          </div>
+
+          <figure class="demo-figure" data-demo-carousel>
+            <div class="terminal-frame">
+              <div class="demo-toolbar">
+                <div class="demo-dots" aria-hidden="true">
+                  <span></span><span></span><span></span>
+                </div>
+                <div class="demo-tabs" role="tablist" aria-label="Live Latte Lens v{{VERSION}} views">
+                  <button
+                    type="button"
+                    class="demo-tab is-active"
+                    role="tab"
+                    aria-selected="true"
+                    data-demo-tab="0"
+                    data-caption="Multi-repo Git Review · root + nested repo diffs, +add -del stats, and Space review marks (1/4 reviewed)"
+                  >01 Review Diff</button>
+                  <button
+                    type="button"
+                    class="demo-tab"
+                    role="tab"
+                    aria-selected="false"
+                    data-demo-tab="1"
+                    data-caption="Files Preview · Syntect TrueColor highlighting, Tree-sitter fold markers, and right-docked tree"
+                  >02 Files &amp; Folds</button>
+                  <button
+                    type="button"
+                    class="demo-tab"
+                    role="tab"
+                    aria-selected="false"
+                    data-demo-tab="2"
+                    data-caption="Markdown Reader · Press m to switch between numbered raw source and offline typeset Markdown"
+                  >03 Markdown</button>
+                  <button
+                    type="button"
+                    class="demo-tab"
+                    role="tab"
+                    aria-selected="false"
+                    data-demo-tab="3"
+                    data-caption="Opt-In Edit Mode · Press i in a text preview for inline editing, undo/redo, and atomic Ctrl+S save"
+                  >04 Inline Edit</button>
+                </div>
+                <button type="button" class="demo-play-btn" data-demo-toggle aria-label="Pause slide rotation">Pause</button>
+              </div>
+
+              <div class="demo-stage">
+                <img
+                  class="demo-slide is-active"
+                  data-demo-slide="0"
+                  src="./assets/demos/demo-review.svg"
+                  alt="Latte Lens v{{VERSION}} Review tab showing multi-repo Git changes, 1/4 reviewed progress, and unified diff for src/runtime.rs"
+                  width="1040"
+                  height="508"
+                />
+                <img
+                  class="demo-slide"
+                  data-demo-slide="1"
+                  src="./assets/demos/demo-files.svg"
+                  alt="Latte Lens v{{VERSION}} Files tab showing syntax-highlighted Rust preview with line numbers, folds, and expanded directory tree"
+                  width="1040"
+                  height="508"
+                />
+                <img
+                  class="demo-slide"
+                  data-demo-slide="2"
+                  src="./assets/demos/demo-markdown.svg"
+                  alt="Latte Lens v{{VERSION}} Markdown reader view toggled with m showing formatted headings, lists, code blocks, and tables"
+                  width="1040"
+                  height="508"
+                />
+                <img
+                  class="demo-slide"
+                  data-demo-slide="3"
+                  src="./assets/demos/demo-edit.svg"
+                  alt="Latte Lens v{{VERSION}} opt-in inline edit mode activated with i on src/app.rs with Ctrl+S atomic save footer"
+                  width="1040"
+                  height="508"
+                />
+              </div>
+            </div>
+            <figcaption class="demo-caption">
+              <span data-demo-caption>Multi-repo Git Review · root + nested repo diffs, +add -del stats, and Space review marks (1/4 reviewed)</span>
+              <span>Vector SVG captured directly from <code>latte-lens v{{VERSION}}</code></span>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <section class="manual-band" id="review">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">01 / MULTI-REPO REVIEW</span>
+            <h2 class="band-title">Review every repo without mutating Git</h2>
+            <p class="band-note">
+              Every Git call passes <code>--no-optional-locks</code> and never stages, resets, checks out, or
+              refreshes index stat caches.
+            </p>
+            <div class="band-tags">
+              <span class="mono-tag">root + nested</span>
+              <span class="mono-tag">worktrees</span>
+              <span class="mono-tag">submodules</span>
+            </div>
+          </div>
+
+          <div class="band-body">
+            <p class="band-prose">
+              Open any workspace containing nested repositories, linked worktrees, or submodules. Latte Lens routes
+              every diff to its owning repository, surfaces staged, worktree, renamed, copied, deleted, and untracked
+              changes with <code>+add -del</code> line stats, and tracks in-memory review state (<code>○</code> unreviewed,
+              <code>✓</code> reviewed, <code>↻</code> modified after review) as your agents keep editing.
+            </p>
+
+            <div class="artifact-box">
+              <div class="artifact-bar">
+                <span>Review tab · 2/3 repos dirty · 4 changes</span>
+                <span>Space mark reviewed · n/N next file · p/d preview↔diff</span>
+              </div>
+              <pre class="artifact-pre"><span class="tok-muted">▾</span> <span class="tok-accent">latte-lens</span> <span class="tok-muted">(main · 3)</span>          <span class="tok-muted">│</span> <span class="tok-info">Diff · src/runtime.rs</span> <span class="tok-muted">(worktree)</span>
+  <span class="tok-info">✓</span> M  src/app.rs        <span class="tok-muted">+24 -9</span>  <span class="tok-muted">│</span> <span class="tok-muted">@@ -141,4 +141,7 @@ fn handle_refresh(</span>
+  <span class="tok-accent">↻</span> M  src/runtime.rs    <span class="tok-muted">+18 -4</span>  <span class="tok-muted">│</span>  141  141   let gen = self.next_gen();
+  <span class="tok-muted">○</span> ?? tests/cli_e2e.rs  <span class="tok-muted">+62 -0</span>  <span class="tok-muted">│</span> <span class="tok-del">-142       -  self.apply(snapshot);</span>
+<span class="tok-muted">▾</span> <span class="tok-accent">crates/sub-lib</span> <span class="tok-muted">(wt · 1)</span>         <span class="tok-muted">│</span> <span class="tok-add">+142       +  if gen == self.active_gen {</span>
+  <span class="tok-muted">○</span> M  src/lib.rs         <span class="tok-muted">+7 -2</span>  <span class="tok-muted">│</span> <span class="tok-add">+143       +      self.apply(snapshot);</span>
+                                 <span class="tok-muted">│</span> <span class="tok-add">+144       +  }</span></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="previews">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">02 / PREVIEWS &amp; EDIT</span>
+            <h2 class="band-title">Bounded previews, opt-in atomic edit</h2>
+            <p class="band-note">
+              Two-level startup scan capped at <code>50,000</code> entries. Binary decoders verify magic bytes within
+              a <code>32 MiB</code> cap.
+            </p>
+            <div class="band-tags">
+              <span class="mono-tag">Syntect</span>
+              <span class="mono-tag">Tree-sitter</span>
+              <span class="mono-tag">i → Ctrl+S</span>
+            </div>
+          </div>
+
+          <div class="band-body">
+            <p class="band-prose">
+              Preview source code with syntax highlighting, Tree-sitter/Markdown folding, and lazy LSP navigation
+              (<code>rust-analyzer</code>, <code>gopls</code>, <code>pyright</code>, <code>typescript-language-server</code>).
+              Press <code>m</code> to toggle Markdown between numbered raw source and offline typeset rendering,
+              inspect bounded PDF, DOCX, and image metadata under <code>rich-media</code>, or press <code>o</code>
+              for risk-classified external opening. When you need a quick fix, press <code>i</code> to enter inline
+              edit mode with coalescing undo/redo, disk-conflict detection, and atomic <code>Ctrl+S</code> save.
+            </p>
+
+            <div class="spec-table-wrap">
+              <table class="spec-table">
+                <thead>
+                  <tr>
+                    <th>Surface</th>
+                    <th>Symlink &amp; File Policy</th>
+                    <th>Write / Process Boundary</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>All Files</strong></td>
+                    <td>Expands directory symlinks lazily on demand; follows verified regular file targets (<code>⇢ target</code>)</td>
+                    <td>Strictly read-only; rejects FIFOs, sockets, devices, and reparse points</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Git Changes &amp; Headless</strong></td>
+                    <td>Strict no-follow; renders tracked symlinks as bounded target-path text</td>
+                    <td>Zero Git mutations; zero host-config or index-stat side effects</td>
+                  </tr>
+                  <tr>
+                    <td><strong>Edit Mode (<code>i</code>)</strong></td>
+                    <td>Focused text source previews only; rejects stale files on disk change</td>
+                    <td>Atomic rename write of the single edited file only on explicit <code>Ctrl+S</code></td>
+                  </tr>
+                  <tr>
+                    <td><strong>External Open (<code>o</code>)</strong></td>
+                    <td>Revalidates file fingerprint &amp; magic bytes before dispatch</td>
+                    <td>Shell-free OS opener; permanently blocks scripts, executables, and macros</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <a class="band-link" href="./docs/design/edit-mode/">Edit Mode &amp; Preview Safety Specs →</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="agent">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">03 / AGENT HANDOFF</span>
+            <h2 class="band-title">Send anchored code drafts without submitting</h2>
+            <p class="band-note">
+              Stages into running agent composers via bracketed paste—never appends Enter.
+            </p>
+            <div class="band-tags">
+              <span class="mono-tag">Ctrl+E</span>
+              <span class="mono-tag">HerdrProvider</span>
+              <span class="mono-tag">AgentTargetProvider</span>
+            </div>
+          </div>
+
+          <div class="band-body">
+            <p class="band-prose">
+              Highlight any snippet in Preview or Diff and press <code>Ctrl+E</code> (or hold <code>Ctrl</code> while
+              dragging and release). Pick the target agent pane, optionally add a one-line annotation, toggle
+              <strong>Anchored</strong> vs <strong>Plain</strong> with <code>Tab</code>, and press <code>Enter</code>
+              to stage the draft straight into the agent's composer so you can review and submit manually. Built behind
+              the terminal-agnostic <code>AgentTargetProvider</code> trait (Herdr shipped; ready for <code>tmux</code>
+              and similar multiplexers).
+            </p>
+
+            <div class="artifact-box">
+              <div class="artifact-bar">
+                <span>Staged composer payload · Anchored template</span>
+                <span>Tab anchored↔plain · Enter stage draft (no submit)</span>
+              </div>
+              <pre class="artifact-pre"><span class="tok-accent">src/runtime.rs:141-145</span> <span class="tok-muted">(worktree diff)</span>
+<span class="tok-info">▎ Keep this generation guard so cancelled refreshes never overwrite the active tab.</span>
+
+<span class="tok-muted">```diff</span>
+  let generation = self.next_gen();
+<span class="tok-del">- self.apply_snapshot(snapshot);</span>
+<span class="tok-add">+ if generation == self.active_gen {</span>
+<span class="tok-add">+     self.apply_snapshot(snapshot);</span>
+<span class="tok-add">+ }</span>
+<span class="tok-muted">```</span></pre>
+            </div>
+
+            <a class="band-link" href="./docs/design/send-to-agent/">Read Send Selection to Agent Design →</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="cli">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">04 / CLI, IPC &amp; CRATE</span>
+            <h2 class="band-title">Standalone TUI, <code>--attach</code>, or headless crate</h2>
+            <p class="band-note">
+              Use from any shell, attach files to running Unix windows, or embed the workspace engine directly in Rust.
+            </p>
+            <div class="band-tags">
+              <span class="mono-tag">latte-lens ps</span>
+              <span class="mono-tag">--attach</span>
+              <span class="mono-tag">HeadlessWorkspace</span>
+            </div>
+          </div>
+
+          <div class="band-body">
+            <div class="split-artifacts">
+              <div class="artifact-box">
+                <div class="artifact-bar">
+                  <span>CLI &amp; Unix socket routing</span>
+                  <span>Unix IPC</span>
+                </div>
+                <pre class="artifact-pre"><span class="tok-muted"># Browse workspace or open a single file</span>
+latte-lens
+latte-lens src/main.rs
+
+<span class="tok-muted"># Route into an existing running instance</span>
+latte-lens ps --json
+latte-lens --attach src/runtime.rs
+latte-lens --attach --new-tab ../other-repo</pre>
+              </div>
+
+              <div class="artifact-box">
+                <div class="artifact-bar">
+                  <span>Embeddable Rust API</span>
+                  <span>default-features = false</span>
+                </div>
+                <pre class="artifact-pre"><span class="tok-muted"># Cargo.toml</span>
+[dependencies.latte-lens]
+version = "0.4"
+default-features = false
+
+<span class="tok-muted">// Drive on a background worker</span>
+let mut ws = HeadlessWorkspace::open(root)?;
+let diff = ws.load_file_diff("src/app.rs")?;</pre>
+              </div>
+            </div>
+
+            <a class="band-link" href="./docs/design/headless-api/">Headless API &amp; IPC Routing Reference →</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="architecture">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">05 / ARCHITECTURE</span>
+            <h2 class="band-title">Pure render thread, isolated workers</h2>
+            <p class="band-note">
+              Click the diagram to inspect the full resolution view.
+            </p>
+            <div class="band-tags">
+              <span class="mono-tag">zero UI I/O</span>
+              <span class="mono-tag">~/.latte/ config</span>
+            </div>
+          </div>
+
+          <div class="band-body">
+            <div class="arch-frame" data-lightbox-trigger title="Click to enlarge architecture diagram">
+              <img
+                src="./assets/latte-lens-architecture.png"
+                alt="Latte Lens system architecture diagram illustrating UI thread, async worker pool, content safety gates, LSP manager, outbound Send to Agent, and HeadlessWorkspace API"
+                loading="lazy"
+              />
+            </div>
+            <div class="arch-facts">
+              <div class="arch-fact">
+                <strong>Pure Ratatui projection</strong>
+                <code>src/ui.rs</code> never touches disk, PATH, or subprocesses; stale async results are dropped by generation.
+              </div>
+              <div class="arch-fact">
+                <strong>OS process containment</strong>
+                Language servers run inside Unix process groups or Win32 Job Objects with bounded crash backoff and teardown.
+              </div>
+              <div class="arch-fact">
+                <strong>Untrusted repo boundary</strong>
+                User config lives strictly at <code>~/.latte/latte-lens.jsonc</code>; workspace-local overrides are rejected.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="keymap">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">06 / KEYMAP</span>
+            <h2 class="band-title">Keyboard-native controls</h2>
+            <p class="band-note">
+              Uniform across macOS, Linux, and Windows, alongside mouse click, drag selection, and split resizing.
+            </p>
+            <a class="band-link" href="./docs/design/keyboard-shortcuts/">Full Shortcut Spec →</a>
+          </div>
+
+          <div class="band-body" data-controls-shell>
+            <div class="keymap-tabs" role="tablist" aria-label="Control categories">
+              <button type="button" class="switch-btn is-active" role="tab" data-controls-tab="tabs">Tabs &amp; Layout</button>
+              <button type="button" class="switch-btn" role="tab" data-controls-tab="review">Tree, Search &amp; Diff</button>
+              <button type="button" class="switch-btn" role="tab" data-controls-tab="lsp">LSP &amp; Folding</button>
+              <button type="button" class="switch-btn" role="tab" data-controls-tab="edit">Edit &amp; Agent</button>
+            </div>
+
+            <div class="controls-table-wrap" data-controls-panel="tabs">
+              <table class="controls-table">
+                <thead>
+                  <tr><th>Key</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><kbd>1</kbd>–<kbd>9</kbd> / <kbd>Tab</kbd></td><td>Switch to tab N or cycle open tabs (<kbd>Shift+Tab</kbd> backwards)</td></tr>
+                  <tr><td><kbd>Ctrl+N</kbd> / <kbd>Ctrl+P</kbd></td><td>New-tab menu (<code>Files</code> / <code>Review</code> / <code>Search</code>) / workspace palette</td></tr>
+                  <tr><td><kbd>Ctrl+B</kbd></td><td>Toggle tree sidebar visibility (persisted in <code>~/.latte/lens/state/layout.json</code>)</td></tr>
+                  <tr><td><kbd>h</kbd> / <kbd>l</kbd> or <kbd>←</kbd> / <kbd>→</kbd></td><td>Move focus between Tree and Content panes</td></tr>
+                  <tr><td><kbd>Ctrl+W</kbd> / <kbd>q</kbd>×2</td><td>Close active tab / press <code>q</code> twice within 1.5 s to quit cleanly</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="controls-table-wrap" data-controls-panel="review" hidden>
+              <table class="controls-table">
+                <thead>
+                  <tr><th>Key</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><kbd>/</kbd> / <kbd>Ctrl+T</kbd></td><td>Workspace file search or streaming text search (<kbd>F2</kbd>–<kbd>F5</kbd> filters)</td></tr>
+                  <tr><td><kbd>Ctrl+F</kbd></td><td>In-content find across Preview, Diff, or Edit mode</td></tr>
+                  <tr><td><kbd>p</kbd> / <kbd>d</kbd></td><td>Switch Content pane between Preview and Git Diff</td></tr>
+                  <tr><td><kbd>Space</kbd> / <kbd>n</kbd> / <kbd>N</kbd></td><td>Toggle diff review mark (<code>○ ↔ ✓</code>) and jump between changed files</td></tr>
+                  <tr><td><kbd>m</kbd> / <kbd>o</kbd> / <kbd>y</kbd> / <kbd>r</kbd></td><td>Markdown toggle / safe OS open / copy path (<code>Y</code> real path) / refresh</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="controls-table-wrap" data-controls-panel="lsp" hidden>
+              <table class="controls-table">
+                <thead>
+                  <tr><th>Key</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><kbd>Ctrl+D</kbd> / <kbd>Alt+click</kbd></td><td>Go to definition (jumps directly on 1 match, grouped picker on multiple)</td></tr>
+                  <tr><td><kbd>Ctrl+R</kbd> / <kbd>Ctrl+O</kbd></td><td>Find references or implementations across the workspace</td></tr>
+                  <tr><td><kbd>Ctrl+S</kbd></td><td>Bounded document symbols popup (Tree-sitter / Markdown first, LSP fallback)</td></tr>
+                  <tr><td><kbd>Alt+←</kbd> / <kbd>Alt+→</kbd></td><td>Navigate backward / forward through committed navigation history</td></tr>
+                  <tr><td><kbd>[</kbd> / <kbd>]</kbd> / <kbd>{</kbd> / <kbd>}</kbd></td><td>Jump fold markers or collapse / expand all folds (<kbd>Enter</kbd> toggles)</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="controls-table-wrap" data-controls-panel="edit" hidden>
+              <table class="controls-table">
+                <thead>
+                  <tr><th>Key / Gesture</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><kbd>i</kbd> / <kbd>Esc</kbd></td><td>Enter opt-in inline edit mode on text preview / exit (confirms unsaved changes)</td></tr>
+                  <tr><td><kbd>Ctrl+S</kbd></td><td>Atomically save edited file after content-based disk conflict check</td></tr>
+                  <tr><td><kbd>Ctrl+Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>Coalescing undo / redo with mouse click, drag, and UAX#29 word select</td></tr>
+                  <tr><td><kbd>Ctrl+E</kbd></td><td>Open Send to Agent picker for the active Preview or Diff selection</td></tr>
+                  <tr><td>Hold <kbd>Ctrl</kbd> mid-drag</td><td>Sticky arm Send to Agent on mouse selection release (never auto-submits)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="manual-band" id="docs">
+        <div class="container manual-grid">
+          <div class="band-aside">
+            <span class="band-index">07 / DOCUMENTATION</span>
+            <h2 class="band-title">Rendered from <code>docs/</code></h2>
+            <p class="band-note">
+              Every guide, subsystem spec, and test gate is built directly from the repository Markdown. Press
+              <kbd>⌘K</kbd> anywhere to search.
+            </p>
+          </div>
+
+          <div class="band-body">
+            <div class="docs-directory">
+              <div class="dir-group">
+                <h4>Guides &amp; Core</h4>
+                <ul class="dir-list">
+                  <li><a href="./docs/usage/"><span>User Guide &amp; Controls</span><span class="path-hint">usage.md</span></a></li>
+                  <li><a href="./docs/design/configuration-and-themes/"><span>Configuration &amp; Themes</span><span class="path-hint">configuration-and-themes.md</span></a></li>
+                  <li><a href="./docs/design/keyboard-shortcuts/"><span>Keyboard Shortcuts</span><span class="path-hint">keyboard-shortcuts.md</span></a></li>
+                  <li><a href="./docs/design/headless-api/"><span>Headless Workspace API</span><span class="path-hint">headless-api.md</span></a></li>
+                  <li><a href="./docs/design/ipc-and-single-file/"><span>IPC &amp; Single-File Mode</span><span class="path-hint">ipc-and-single-file.md</span></a></li>
+                </ul>
+              </div>
+
+              <div class="dir-group">
+                <h4>Subsystems &amp; Testing</h4>
+                <ul class="dir-list">
+                  <li><a href="./docs/design/send-to-agent/"><span>Send Selection to Agent</span><span class="path-hint">send-to-agent.md</span></a></li>
+                  <li><a href="./docs/design/code-navigation/"><span>LSP Code Navigation</span><span class="path-hint">code-navigation.md</span></a></li>
+                  <li><a href="./docs/design/edit-mode/"><span>Opt-In Atomic Edit Mode</span><span class="path-hint">edit-mode.md</span></a></li>
+                  <li><a href="./docs/design/preview-providers/"><span>Preview Providers &amp; Safety</span><span class="path-hint">preview-providers.md</span></a></li>
+                  <li><a href="./docs/testing/test-gates/"><span>Project Test Gates (Q0–Q5)</span><span class="path-hint">test-gates.md</span></a></li>
+                  <li><a href="./docs/"><span>All 16 Documents →</span><span class="path-hint">docs/</span></a></li>
+                </ul>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <span>latte-lens v{{VERSION}} · Apache-2.0 · Latte Co</span>
+        <div class="footer-links">
+          <a href="./docs/usage/">User Guide</a>
+          <a href="./docs/">Docs</a>
+          <a href="https://github.com/latte-co/latte-lens/releases" target="_blank" rel="noreferrer">Releases</a>
+          <a href="https://github.com/latte-co/latte-lens/blob/main/AGENTS.md" target="_blank" rel="noreferrer">AGENTS.md</a>
+          <a href="https://github.com/latte-co/latte-lens" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <div id="arch-lightbox" class="modal-backdrop" aria-hidden="true" role="dialog" aria-label="Architecture diagram">
+      <div class="lightbox-dialog">
+        <img src="./assets/latte-lens-architecture.png" alt="Latte Lens system architecture diagram enlarged" />
+      </div>
+    </div>
+
+    <div id="search-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-label="Search documentation">
+      <div class="search-dialog">
+        <div class="search-input-row">
+          <input
+            id="search-input"
+            class="search-input"
+            type="search"
+            placeholder="Search Latte Lens docs…"
+            autocomplete="off"
+          />
+          <kbd>Esc</kbd>
+        </div>
+        <div id="search-results" class="search-results"></div>
+      </div>
+    </div>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
