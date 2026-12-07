@@ -20,7 +20,7 @@ TERM_HARNESS_ARTIFACT_DIR ?= $(E2E_ARTIFACT_DIR)/term-harness
 
 .DEFAULT_GOAL := help
 
-.PHONY: help setup fmt fmt-check check lint test test-term-harness test-navigation-real installer-check script-test e2e-self-test e2e-files e2e-git e2e-search e2e-navigation e2e-tab-shell e2e coverage coverage-unit coverage-e2e coverage-html bench ci build release package package-smoke install clean
+.PHONY: help setup fmt fmt-check check lint test test-term-harness test-navigation-real installer-check script-test pages-build e2e-self-test e2e-files e2e-git e2e-search e2e-navigation e2e-tab-shell e2e coverage coverage-unit coverage-e2e coverage-html bench ci build release package package-smoke install clean
 
 help: ## Show available commands
 	@awk 'BEGIN {FS = ":.*## "; printf "Latte Lens engineering commands:\n\n"} /^[a-zA-Z0-9_-]+:.*## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -64,8 +64,11 @@ test-navigation-real: ## Run real framed-LSP and process-tree lifecycle journeys
 installer-check: ## Check the POSIX installer syntax
 	sh -n install.sh
 
-script-test: installer-check ## Run installer and release automation tests
-	$(PYTHON) -m unittest scripts/test_install.py scripts/test_install_windows.py scripts/test_generate_release_notes.py scripts/test_verify_release_package.py
+script-test: installer-check ## Run installer, Pages, and release automation tests
+	$(PYTHON) -m unittest scripts/test_install.py scripts/test_install_windows.py scripts/test_generate_release_notes.py scripts/test_verify_release_package.py scripts/test_build_pages.py
+
+pages-build: ## Build and verify the static GitHub Pages site under target/pages
+	$(PYTHON) scripts/build_pages.py --out target/pages --check-links
 
 e2e-self-test: ## Verify the PTY parser, sandbox, evidence, and cleanup harness
 	$(PYTHON) scripts/e2e_tui.py --self-test

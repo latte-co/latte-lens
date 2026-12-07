@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040.0 508.0" width="1040.0" height="508.0">
+  <rect width="1040.0" height="508.0" rx="8" fill="#181818" />
+  <g font-family="'JetBrains Mono', 'SF Mono', 'Menlo', 'Apple Symbols', monospace" font-size="14" xml:space="preserve">
+    <text x="16.0" y="28.84" fill="#b6a6e8" font-weight="700" text-decoration="underline"> latte-demo </text>
+    <text x="116.8" y="28.84" fill="#b6a6e8">× </text>
+    <text x="133.6" y="28.84" fill="#a8a8a8"> Review </text>
+    <text x="200.8" y="28.84" fill="#4b4b4b">× </text>
+    <text x="217.6" y="28.84" fill="#a8a8a8"> + </text>
+    <text x="16.0" y="48.84" fill="#b6a6e8" font-weight="700"> LATTE LENS </text>
+    <text x="133.6" y="48.84" fill="#72b7c2">main</text>
+    <text x="167.2" y="48.84" fill="#ececec">  ·  </text>
+    <text x="209.2" y="48.84" fill="#a8a8a8">2/2 repos · 4 changes</text>
+    <text x="923.2" y="48.84" fill="#a8a8a8"> r  </text>
+    <text x="956.8" y="48.84" fill="#b6a6e8" font-weight="700">Refresh </text>
+    <text x="24.4" y="68.84" fill="#b6a6e8">● </text>
+    <text x="41.2" y="68.84" fill="#b6a6e8" font-weight="700">Preview</text>
+    <text x="116.8" y="68.84" fill="#a8a8a8">README.md · LOADING</text>
+    <text x="578.8" y="68.84" fill="#b6a6e8" font-weight="700">  o  [Open]    </text>
+    <text x="713.2" y="68.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="68.84" fill="#4b4b4b" font-weight="700">Files</text>
+    <text x="797.2" y="68.84" fill="#a8a8a8">10 loaded</text>
+    <text x="940.0" y="68.84" fill="#b6a6e8" font-weight="700"> / ^T </text>
+    <text x="998.8" y="68.84" fill="#a8a8a8" font-weight="700"> »</text>
+    <text x="24.4" y="88.84" fill="#d4d4d4">Loading README.md…</text>
+    <text x="713.2" y="88.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="88.84" fill="#7fb7d7">▸ </text>
+    <text x="755.2" y="88.84" fill="#7fb7d7" opacity="0.62">crates</text>
+    <text x="1007.2" y="88.84" fill="#d09a69">•</text>
+    <text x="713.2" y="108.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="108.84" fill="#7fb7d7">▾ </text>
+    <text x="755.2" y="108.84" fill="#7fb7d7" opacity="0.62">src</text>
+    <text x="1007.2" y="108.84" fill="#d09a69">•</text>
+    <text x="713.2" y="128.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="128.84" fill="#a8a8a8">│   </text>
+    <text x="772.0" y="128.84" fill="#d4d4d4" opacity="0.62">app.rs</text>
+    <text x="713.2" y="148.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="148.84" fill="#a8a8a8">│   </text>
+    <text x="772.0" y="148.84" fill="#d4d4d4" opacity="0.62">runtime.rs</text>
+    <text x="1007.2" y="148.84" fill="#d09a69">ᴍ</text>
+    <text x="713.2" y="168.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="168.84" fill="#a8a8a8">│   </text>
+    <text x="772.0" y="168.84" fill="#d4d4d4" opacity="0.62">theme.rs</text>
+    <text x="1007.2" y="168.84" fill="#d09a69">ᴍ</text>
+    <text x="713.2" y="188.84" fill="#4b4b4b">│  </text>
+    <text x="738.4" y="188.84" fill="#7fb7d7">▸ </text>
+    <text x="755.2" y="188.84" fill="#7fb7d7" opacity="0.62">tests</text>
+    <text x="1007.2" y="188.84" fill="#d09a69">•</text>
+    <text x="713.2" y="208.84" fill="#4b4b4b">│  </text>
+    <text x="755.2" y="208.84" fill="#d7ba7d" opacity="0.62">Cargo.toml</text>
+    <text x="713.2" y="228.84" fill="#4b4b4b">│▌ </text>
+    <text x="755.2" y="228.84" fill="#4b4b4b" font-weight="700">README.md</text>
+    <text x="713.2" y="248.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="268.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="288.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="308.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="328.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="348.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="368.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="388.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="408.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="428.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="448.84" fill="#4b4b4b">│</text>
+    <text x="713.2" y="468.84" fill="#4b4b4b">│</text>
+    <text x="16.0" y="488.84" fill="#b6a6e8" font-weight="700"> Content </text>
+    <text x="108.4" y="488.84" fill="#86b86f">Loading content</text>
+  </g>
+</svg>
