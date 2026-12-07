@@ -1,4 +1,7 @@
-use std::process::Command;
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
 
 #[test]
 fn help_and_version_are_available_without_entering_the_tui() {
@@ -110,4 +113,67 @@ fn attach_with_a_missing_path_reports_the_lookup_failure() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("cannot open definitely-missing-thing"));
     assert!(stderr.contains("does not exist"));
+}
+
+#[test]
+fn legacy_hook_cli_exits_zero_silently_for_upgraded_agent_configs() {
+    let binary = env!("CARGO_BIN_EXE_latte-lens");
+    let cases: &[&[&str]] = &[
+        &[
+            "hook",
+            "--observer",
+            "anthropic/claude-code-hook",
+            "--event",
+            "UserPromptSubmit",
+            "--workspace",
+            "/tmp/example-workspace",
+        ],
+        &[
+            "hook",
+            "--observer",
+            "anthropic/claude-code-hook",
+            "--event",
+            "PreToolUse",
+            "--workspace",
+            "/tmp/example-workspace",
+        ],
+        &[
+            "hook",
+            "--observer",
+            "openai/codex-hook",
+            "--event",
+            "SessionStart",
+            "--workspace",
+            ".",
+        ],
+        &["hook", "--unexpected-legacy-flag"],
+    ];
+
+    for args in cases {
+        let mut child = Command::new(binary)
+            .args(*args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn legacy hook compatibility command");
+        if let Err(error) = child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(br#"{"session_id":"legacy","hook_event_name":"PreToolUse"}"#)
+        {
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+        let output = child.wait_with_output().expect("wait for legacy hook");
+        assert!(
+            output.status.success(),
+            "legacy hook {:?} exited with {:?}: stderr={}",
+            args,
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert!(output.stderr.is_empty());
+    }
 }

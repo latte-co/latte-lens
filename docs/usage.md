@@ -18,10 +18,10 @@ curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh
 
 The installer detects your OS and architecture, verifies the archive's SHA-256 checksum, and installs into `~/.local/bin`.
 
-For pinned versions or custom install directories:
+For pinned versions or custom install directories, set the environment variables on `sh` (the right-hand side of the pipe):
 
 ```bash
-LATTE_LENS_VERSION=v0.3.0 curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/latte-co/latte-lens/main/install.sh | LATTE_LENS_VERSION=v0.3.0 sh
 ```
 
 Supported environment variables: `LATTE_LENS_VERSION`, `LATTE_LENS_INSTALL_DIR`. (The `-y` / `--yes` flag and `LATTE_LENS_YES=1` are still accepted as no-ops for compatibility.)

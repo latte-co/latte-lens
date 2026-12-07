@@ -69,7 +69,26 @@ enum Command {
     },
 }
 
+/// Detect legacy `latte-lens hook ...` invocations left behind by v0.3.0
+/// `hooks setup` registrations in user-level Code Agent configs (Claude Code,
+/// Codex, OpenCode, TraeX). Returning exit code 2 from Clap would block
+/// Claude Code `UserPromptSubmit` and `PreToolUse` hooks after upgrade, so
+/// legacy `hook` calls stay a hidden, zero-I/O, silent exit-0 no-op.
+fn is_legacy_hook_invocation<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    args.into_iter()
+        .nth(1)
+        .is_some_and(|arg| arg.as_ref() == std::ffi::OsStr::new("hook"))
+}
+
 fn main() -> Result<()> {
+    if is_legacy_hook_invocation(std::env::args_os()) {
+        return Ok(());
+    }
+
     let cli = Cli::parse();
 
     if let Some(command) = cli.command {
@@ -618,7 +637,7 @@ impl Drop for TerminalInputGuard {
 mod tests {
     #[cfg(unix)]
     use super::{Route, format_uptime, prompt_instance_choice, select_instance};
-    use super::{bounded_edit_distance, similar_entry_names};
+    use super::{bounded_edit_distance, is_legacy_hook_invocation, similar_entry_names};
     #[cfg(unix)]
     use latte_lens::ipc::{self, Instance, InstanceInfo};
     #[cfg(unix)]
@@ -823,5 +842,29 @@ mod tests {
             suggestions,
             vec!["alpha.txt".to_string(), "alphax.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn legacy_hook_invocation_matches_only_subcommand_position() {
+        assert!(is_legacy_hook_invocation([
+            "latte-lens",
+            "hook",
+            "--observer",
+            "anthropic/claude-code-hook",
+            "--event",
+            "PreToolUse",
+            "--workspace",
+            "/repo",
+        ]));
+        assert!(is_legacy_hook_invocation(["latte-lens", "hook"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "./hook"]));
+        assert!(!is_legacy_hook_invocation([
+            "latte-lens",
+            "--attach",
+            "hook"
+        ]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "hooks", "setup"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens", "ps"]));
+        assert!(!is_legacy_hook_invocation(["latte-lens"]));
     }
 }
