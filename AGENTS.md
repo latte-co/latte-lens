@@ -4,7 +4,7 @@
 
 Latte Lens is a read-only terminal repository viewer built for multi-agent terminals. It inspects files and runs read-only system Git commands, and must never stage, reset, discard, checkout, clean, or rewrite the user's repository. The sole write exception is opt-in **edit mode** (`i` in a text source preview, implemented in `src/edit.rs`): it atomically overwrites only the single file the user explicitly edited, after content-based conflict detection and an explicit `Ctrl+S` save, and never mutates Git state.
 
-- **Workspace & Packages**: Cargo workspace with root package `latte-lens` `0.3.0` (strictly scoped `unsafe` only at OS FFI boundaries per §6) and shared dev-only member crate `crates/latte-term-test` (`#![forbid(unsafe_code)]`; `Cargo.toml` is the version, dependency, and feature source of truth).
+- **Workspace & Packages**: Cargo workspace with root package `latte-lens` `0.4.0` (strictly scoped `unsafe` only at OS FFI boundaries per §6) and shared dev-only member crate `crates/latte-term-test` (`#![forbid(unsafe_code)]`; `Cargo.toml` is the version, dependency, and feature source of truth).
 - **Language & Toolchain**: Rust 2024 edition on stable Rust, MSRV `1.88`.
 - **UI & Content Stack**: Ratatui `0.30` (Crossterm backend), Clap `4.5`, system Git CLI, `ignore` + `regex`, Syntect + Two-Face, `pulldown-cmark`, `tree-sitter` (Rust, Go, JavaScript, TypeScript, Python), and `lsp-types`.
 - **Feature Flags**:

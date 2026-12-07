@@ -317,6 +317,5 @@ Rollout milestones and remaining follow-up order:
 3. **Completed**: Split scenarios into selectable groups (`files`, `git-changes`, `search-preview`, `code-navigation`, `tab-shell`) without dropping assertions.
 4. **Completed**: Add `files-refresh`, `search-preview`, `search-controls`, `git-status-matrix`, `git-review-state`, `repository-relation-matrix`, `unified-system-open`, `image-preview-fallback`, `symlink-preview-smoke`, `edit-mode`, `markdown-render`, code-navigation/LSP/config/theme journeys, and `tab-shell`.
 5. **Incremental follow-up**: Add dedicated PTY journeys for FIFO/large-workspace `PARTIAL` UX (`F-E2E-010`), linked-worktree separation (`G-E2E-007`), and large-repository `PARTIAL` discovery truncation (`G-E2E-008`) where Q2 alone is insufficient.
-6. **Active parallel track**: Advance Code Agent real-agent G5 compatibility incrementally on top of the implemented Q4 structured headless and PTY harnesses while keeping all Q3 production gates blocking.
 
-Project test sign-off cannot report only an aggregate test count or coverage percentage; it must report pass status separately for the required cards in Files, Git Changes, Search/Preview, Code Navigation, Tab Shell, and Agent observability.
+Project test sign-off cannot report only an aggregate test count or coverage percentage; it must report pass status separately for the required cards in Files, Git Changes, Search/Preview, Code Navigation, and Tab Shell.
