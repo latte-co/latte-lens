@@ -123,14 +123,21 @@ def _double_click_tree_row(session: PtySession, marker: str) -> None:
     session.double_click(*_tree_row_position(session, marker))
 
 
-def _tree_row_position(session: PtySession, marker: str) -> tuple[int, int]:
-    session.drain()
-    divider = _interior_divider(session.screen) or session.screen.columns
-    for row, cells in enumerate(session.screen.cells):
+def _find_tree_row(screen: TerminalScreen, marker: str) -> tuple[int, int] | None:
+    divider = _interior_divider(screen) or screen.columns
+    for row, cells in enumerate(screen.cells):
         line = "".join(cells[:divider])
         column = line.find(marker)
         if column >= 0:
             return column, row
+    return None
+
+
+def _tree_row_position(session: PtySession, marker: str) -> tuple[int, int]:
+    session.drain()
+    position = _find_tree_row(session.screen, marker)
+    if position is not None:
+        return position
     raise E2EAssertionError("input_target", f"cannot find tree row for: {marker}")
 
 
@@ -258,8 +265,13 @@ def files_navigation(context: ScenarioContext) -> None:
     session.wait_screen(("Tree",), "Files journey tree focus retained")
     session.key(b"1")  # Switch to first tab (Files)
     session.wait_screen(
-        ("Files", "▾ a-dir", "nested", "Tree"),
+        ("Files", "▾ a-dir", "nested", "z-clean.rs", "Tree"),
         "keyboard-selected All Files tab",
+        absent=("Git changes",),
+    )
+    session.wait_until(
+        lambda screen: _find_tree_row(screen, "z-clean.rs") is not None,
+        "z-clean.rs visible in All Files tree",
     )
     _click_tree_row(session, "z-clean.rs")
     session.wait_screen(
@@ -569,11 +581,15 @@ def keyboard_controls(context: ScenarioContext) -> None:
     # Exercise the global tab shortcuts: Tab cycles, 1-9 switches.
     open_review_tab(session)
     session.key(b"\t")
-    session.wait_screen(("Files", "Tree"), "Tab cycles to Files tab")
+    session.wait_screen(
+        ("Files", "Tree"), "Tab cycles to Files tab", absent=("Git changes",)
+    )
     session.key(b"\x1b[Z")
     session.wait_screen(("Git changes",), "BackTab cycles to Review tab")
     session.key(b"1")
-    session.wait_screen(("Files", "a-dir"), "1 switches back to Files tab")
+    session.wait_screen(
+        ("Files", "a-dir"), "1 switches back to Files tab", absent=("Git changes",)
+    )
 
     # Tree navigation covers bounded first/last selection, activation, and
     # the transition into the content pane.
@@ -684,7 +700,11 @@ def keyboard_controls(context: ScenarioContext) -> None:
     session.click_marker("r  Refresh")
     session.wait_screen(("Git changes", "Diff"), "mouse refresh preserves Git Changes")
     session.key(b"1")
-    session.wait_screen(("Files", "a-dir"), "1 switches back to the complete file tree")
+    session.wait_screen(
+        ("Files", "a-dir"),
+        "1 switches back to the complete file tree",
+        absent=("Git changes",),
+    )
 
     # Copy-path shortcuts: y copies the relative path, Y copies the
     # real/absolute path. We verify the clipboard write via the OSC52 raw

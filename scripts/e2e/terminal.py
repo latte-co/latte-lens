@@ -842,7 +842,7 @@ def _signal_process_group(pid: int, sig: int) -> bool:
     try:
         os.killpg(pgid, sig)
         return True
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
 
 
@@ -1153,50 +1153,57 @@ class PtySession:
         )
 
     def close(self) -> None:
-        pid = self.process.pid
-        # Settle group ownership before anything reaps the leader: `os.getpgid` fails once the
-        # leader is gone, and a clean exit must not shield descendants left in its group.
-        if self.dedicated_group is None:
-            self.dedicated_group = _leads_dedicated_group(pid)
-        dedicated_group = self.dedicated_group
+        try:
+            pid = self.process.pid
+            # Settle group ownership before anything reaps the leader: `os.getpgid` fails once the
+            # leader is gone, and a clean exit must not shield descendants left in its group.
+            if self.dedicated_group is None:
+                self.dedicated_group = _leads_dedicated_group(pid)
+            dedicated_group = self.dedicated_group
 
-        if self.process.poll() is None:
-            self.forced_termination = True
-            if not _signal_process_group(pid, signal.SIGTERM):
-                self.process.terminate()
-            deadline = time.monotonic() + 2.0
-            while self.process.poll() is None and time.monotonic() < deadline:
-                self.drain()
-                time.sleep(0.02)
             if self.process.poll() is None:
-                if not _signal_process_group(pid, signal.SIGKILL):
-                    self.process.kill()
-                self.process.wait()
+                self.forced_termination = True
+                if not _signal_process_group(pid, signal.SIGTERM):
+                    self.process.terminate()
+                deadline = time.monotonic() + 2.0
+                while self.process.poll() is None and time.monotonic() < deadline:
+                    self.drain()
+                    time.sleep(0.02)
+                if self.process.poll() is None:
+                    if not _signal_process_group(pid, signal.SIGKILL):
+                        self.process.kill()
+                    self.process.wait()
 
-        # Reap any lingering descendants that survived inside the child's dedicated group,
-        # whether the leader was forced to exit or exited cleanly and was already reaped.
-        if dedicated_group and _process_group_alive(pid):
-            self.forced_termination = True
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 1.0
-            while _process_group_alive(pid) and time.monotonic() < deadline:
-                self.drain()
-                time.sleep(0.02)
-        # Truthful receipt: a dedicated group that outlives the SIGKILL wait is reported as such.
-        self.process_group_reaped = (not dedicated_group) or (not _process_group_alive(pid))
-
-        self.drain()
-        if self.record_cast:
-            tail = self._cast_decoder.decode(b"", final=True)
-            if tail:
-                elapsed = round(max(0.0, time.monotonic() - self.started_monotonic), 6)
-                self.cast_events.append((elapsed, "o", tail))
-        if not self.master_closed:
-            os.close(self.master_fd)
-            self.master_closed = True
+            # Reap any lingering descendants that survived inside the child's dedicated group,
+            # whether the leader was forced to exit or exited cleanly and was already reaped.
+            if dedicated_group and _process_group_alive(pid):
+                self.forced_termination = True
+                killed = True
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except PermissionError:
+                    # Do not abort the suite on EPERM; leave `process_group_reaped = False` in the
+                    # receipt so only this case fails cleanup cleanly.
+                    killed = False
+                if killed:
+                    deadline = time.monotonic() + 1.0
+                    while _process_group_alive(pid) and time.monotonic() < deadline:
+                        self.drain()
+                        time.sleep(0.02)
+            # Truthful receipt: a dedicated group that outlives or rejects SIGKILL is reported.
+            self.process_group_reaped = (not dedicated_group) or (not _process_group_alive(pid))
+        finally:
+            self.drain()
+            if self.record_cast:
+                tail = self._cast_decoder.decode(b"", final=True)
+                if tail:
+                    elapsed = round(max(0.0, time.monotonic() - self.started_monotonic), 6)
+                    self.cast_events.append((elapsed, "o", tail))
+            if not self.master_closed:
+                os.close(self.master_fd)
+                self.master_closed = True
 
     def raw_tail(self) -> bytes:
         return bytes(self.output[-MAX_EVIDENCE_BYTES:])

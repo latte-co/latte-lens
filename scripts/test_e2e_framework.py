@@ -762,6 +762,36 @@ class ProcessEvidenceTests(unittest.TestCase):
                 self.assertTrue(receipt["forced_termination"])
                 self.assertTrue(receipt["process_group_reaped"])
 
+    def test_close_records_unreaped_group_without_crashing_on_eperm(self) -> None:
+        # `os.killpg` returning EPERM during teardown must not escape `close()` and abort the
+        # entire E2E suite; instead the master FD still closes, the sandbox is cleaned, and only
+        # the affected case fails with `process_group_reaped = False`.
+        with tempfile.TemporaryDirectory(prefix="latte-lens-eperm-") as tmp:
+            tmp_dir = Path(tmp)
+            helper = _write_executable(tmp_dir / "ready-helper.py", READY_HELPER)
+            artifacts = tmp_dir / "artifacts"
+
+            def reject_killpg(_pgid: int, _sig: int) -> None:
+                raise PermissionError(1, "Operation not permitted")
+
+            with mock.patch("e2e.terminal.os.killpg", side_effect=reject_killpg):
+                result, cleanup = run_case(
+                    _ready_case("eperm-cleanup"),
+                    helper,
+                    "osc52",
+                    artifacts,
+                    budget_seconds=10.0,
+                )
+
+            self.assertEqual(result["status"], "failed")
+            self.assertEqual(result["failure_kind"], "cleanup")
+            self.assertTrue(cleanup["process_exited"])
+            self.assertTrue(cleanup["pty_closed"])
+            self.assertTrue(cleanup["sandbox_removed"])
+            self.assertTrue(cleanup["forced_termination"])
+            self.assertFalse(cleanup["process_group_reaped"])
+            self.assertTrue((artifacts / "eperm-cleanup-cleanup.json").exists())
+
     def test_leaked_terminal_mode_fails_clean_exit(self) -> None:
         sandbox = Sandbox("leaked-mode-self-test")
         helper = sandbox.root / "leak-helper.py"
