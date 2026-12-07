@@ -44,7 +44,7 @@ Latte Lens is a read-only terminal repository viewer built for multi-agent termi
 | `src/text_layout.rs` | Visual line wrapping, four-column tab stops, and grapheme-safe screen-to-source coordinate mapping. |
 | `src/clipboard.rs` | Native clipboard adapters and OSC 52 terminal fallback. |
 | `src/ui.rs` | Pure Ratatui layout/rendering and mouse hit-region calculation (zero filesystem/process I/O). |
-| `crates/latte-term-test/` | Shared headless-terminal testing crate (`vt100` screen, paired DEC/Kitty mode ledger, Unix `local-pty`, SVG/asciicast v2) consumed in `[dev-dependencies]` by `latte-lens`, `latte-code`, and `continue-server` (zero production deps). |
+| `crates/latte-term-test/` | Shared headless-terminal testing crate (`vt100` screen, paired DEC/Kitty mode ledger, Unix `local-pty`, SVG/asciicast v2) consumed in `[dev-dependencies]` by `latte-lens`, `latte-code`, and `latte-work-server` (zero production deps). |
 | `tests/` | Unit/contract/integration/CLI/LSP/send-to-agent/headless test suites and `support/lsp_test_helper.rs`. |
 | `benches/tree_scan.rs` | Criterion benchmark for workspace tree scanning. |
 | `scripts/` | POSIX PTY E2E harness (`e2e_tui.py`, `e2e/`), installer/package tests, and release builders. |
@@ -99,6 +99,7 @@ Cover invariants at the boundary being changed:
 - **Content safety, previews & external open**: All Files symlink-following vs Git/dependency/headless no-follow, special files, path races, byte/line/container budgets, binary mismatch blocking, unknown-file confirmation, and Markdown raw/rendered toggle.
 - **Edit mode**: Conflict detection against changed files, atomic write + permission preservation, undo/redo coalescing, dirty `Esc` confirmation, and zero Git mutation.
 - **Code navigation & LSP**: UTF-16 `LineIndex`, URI/dependency-root safety, JSON preflight + payload permits, executable trust checks, and process-tree cleanup (`make test-navigation-real`).
+- **PTY harness & terminal evidence**: Follow `docs/testing/headless-terminal-harness.md`. `tests/e2e_pty_term_test.rs` is POSIX-only and runs inside `make test` (CI's Linux `test` job); run `make test-term-harness` for the crate tests plus that test alone.
 - **IPC & headless**: Unix socket handshake, routing precedence, detached single-file tabs, `HeadlessWorkspace` workspace-relative path enforcement, and `--no-default-features` compilation.
 - **Send to Agent**: Keep fake providers strictly test-only (`App::with_agent_provider`), lock `herdr` argv allowlists and non-submitting draft semantics (`tests/send_agent_protocol.rs`), and test picker reducers below PTY level (`tests/send_to_agent_integration.rs`).
 - **Installer & release**: Run `make script-test`; run `make package-smoke` when archive layout, checksums, or packaging scripts change.

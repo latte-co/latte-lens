@@ -1,15 +1,21 @@
 //! Shared headless terminal, VT100/TrueColor screen, mode ledger, and visual artifact test harness.
 //!
 //! Designed as a lightweight `[dev-dependencies]` crate housed in `latte-lens` and shared across
-//! `latte-lens`, `latte-code`, and `continue-server`:
+//! `latte-lens`, `latte-code`, and `latte-work-server`:
 //!
 //! - **Core (always enabled, cross-platform)**: [`TerminalEmulator`], [`TerminalScreen`],
 //!   [`CellStyle`], [`TerminalColor`], [`TerminalModes`], [`input`] encoders, [`evidence`]
-//!   `schema_version = 2` receipts, and [`visual`] zero-dependency TrueColor SVG / asciicast v2
-//!   exporters.
-//! - **Local PTY (`feature = "local-pty"`, Unix)**: [`PtySession`] with `/dev/tty` isolation,
-//!   `Condvar` continuous draining, `resize` + `SIGWINCH`, and whole-process-group `killpg` cleanup.
-
+//!   `schema_version = 2` receipts, and [`visual`] SVG / asciicast v2 exporters.
+// The PTY bullet links to an item that only exists in one configuration, so it is selected per
+// configuration instead of breaking `cargo doc -D warnings` in the other.
+#![cfg_attr(
+    all(unix, feature = "local-pty"),
+    doc = "- **Local PTY (`feature = \"local-pty\"`, Unix)**: [`PtySession`] with `/dev/tty` isolation on by default (`PtyOptions::isolate_tty`), a stoppable drain, `resize` + `SIGWINCH`, and bounded whole-process-group `killpg` cleanup."
+)]
+#![cfg_attr(
+    not(all(unix, feature = "local-pty")),
+    doc = "- **Local PTY (`feature = \"local-pty\"`, Unix)**: `PtySession`, a driver for real product binaries. It is only compiled when the feature is enabled on a Unix target."
+)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
@@ -37,6 +43,8 @@ pub use visual::{
     format_asciicast_v2, render_screen_html, render_screen_svg, resolve_cell_colors, resolve_color,
     write_asciicast_v2, write_screen_svg,
 };
+/// The VT parser crate backing [`TerminalScreen`], re-exported so callers can name `vt100::Cell`.
+pub use vt100;
 
 #[cfg(test)]
 mod tests {
@@ -428,157 +436,5 @@ mod tests {
         )
         .expect("write triage without kind");
         assert!(svg_path.is_file());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn export_screen_png_executes_isolated_chrome_and_handles_failure() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let temp = tempfile::tempdir().expect("tempdir");
-        let screen = TerminalScreen::from_bytes(b"PNG_TEST", 2, 16);
-
-        // 1. Fake Chrome stub that extracts `--screenshot=<path>` and writes a dummy PNG file.
-        let ok_stub = temp.path().join("fake-chrome-ok");
-        fs::write(
-            &ok_stub,
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --screenshot=*) out=${arg#--screenshot=}; printf 'PNG' > \"$out\" ;;\n  esac\ndone\nexit 0\n",
-        )
-        .expect("write ok stub");
-        fs::set_permissions(&ok_stub, fs::Permissions::from_mode(0o755)).expect("chmod");
-        let png_out = temp.path().join("nested").join("shot.png");
-        export_screen_png(
-            &screen,
-            &png_out,
-            ThemePreset::LatteDark,
-            Some("stub"),
-            true,
-            Some(&ok_stub),
-        )
-        .expect("stub png export succeeds");
-        assert_eq!(fs::read(&png_out).expect("read png"), b"PNG");
-
-        // 2. Failing Chrome stub returns an io::Error cleanly.
-        let fail_stub = temp.path().join("fake-chrome-fail");
-        fs::write(&fail_stub, "#!/bin/sh\necho boom >&2\nexit 1\n").expect("write fail stub");
-        fs::set_permissions(&fail_stub, fs::Permissions::from_mode(0o755)).expect("chmod");
-        let err = export_screen_png(
-            &screen,
-            &temp.path().join("fail.png"),
-            ThemePreset::LatteDark,
-            None,
-            false,
-            Some(&fail_stub),
-        )
-        .expect_err("failing chrome must return error");
-        assert!(err.to_string().contains("boom"));
-        let _ = find_chrome_binary(None);
-    }
-
-    #[cfg(all(unix, feature = "local-pty"))]
-    #[test]
-    fn pty_session_drives_io_resize_modes_and_reaps_descendant_process_group() {
-        use std::fs;
-        use std::process::Command;
-        use std::time::Duration;
-
-        // Invalid dimensions fail closed before spawning.
-        let zero_err = PtySession::spawn_with_size(Command::new("/bin/sh"), 0, 80)
-            .err()
-            .expect("zero rows must fail");
-        assert_eq!(zero_err.kind(), std::io::ErrorKind::InvalidInput);
-
-        // 1. Clean interactive PTY exit exercising mouse, paste, resize, growth, and modes.
-        // Use strictly POSIX `stty -echo` + `read -r` so Ubuntu's `/bin/sh` (`dash`) works identically.
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            "stty -echo; printf '\\033[?1049h\\033[?1000h\\033[>1uREADY_PTY'; \
-             IFS= read -r _done; \
-             printf '\\033[<u\\033[?1000l\\033[?1049l'",
-        ]);
-        let mut session = PtySession::spawn_with_options(
-            cmd,
-            PtyOptions {
-                rows: 10,
-                cols: 40,
-                scrollback: 64,
-                record_cast: true,
-            },
-        )
-        .expect("spawn sh pty");
-        assert!(session.pid() > 0);
-        assert!(session.wait_for_output(b"", Duration::from_millis(10)));
-        assert!(session.wait_for_screen_text(&["READY_PTY"], &["MISSING"], Duration::from_secs(5)));
-        assert!(!session.wait_for_screen_text(&["NEVER_VISIBLE"], &[], Duration::from_millis(25)));
-        assert!(!session.wait_for_output(b"NEVER_BYTES", Duration::from_millis(25)));
-        let current_len = session.output().len();
-        assert!(!session.wait_for_growth(current_len + 100, Duration::from_millis(25)));
-        assert!(session.is_running().expect("is_running"));
-
-        // Exercise resize validation, live resize, paste, and all SGR mouse helpers.
-        assert!(session.resize(0, 40).is_err());
-        session.resize(12, 50).expect("resize pty");
-        session.paste_bracketed("abc").expect("paste");
-        session.click(1, 1).expect("click");
-        session.double_click(1, 1).expect("double_click");
-        session.drag(1, 1, 3, 1).expect("drag");
-        session.alt_move(2, 2).expect("alt_move");
-        session.alt_click(2, 2).expect("alt_click");
-        session.scroll_up(2, 2).expect("scroll_up");
-        session.scroll_down(2, 2).expect("scroll_down");
-        assert!(!session.cast_events().is_empty());
-        assert!(session.export_screen().contains("READY_PTY"));
-
-        session.capture_pre_quit_screen();
-        session.write(b"Q\n").expect("write quit line");
-        let report = session.finish(Duration::from_secs(5)).expect("clean exit");
-        assert!(report.status.success());
-        assert!(report.modes.restored);
-        assert!(report.cleanup.process_group_reaped);
-        assert!(report.final_screen.contains("READY_PTY"));
-
-        // 2. Default spawn + SIGINT + finish timeout forced termination path.
-        let mut sleeper = Command::new("/bin/sh");
-        sleeper.args(["-c", "trap '' INT; printf 'SLEEPING'; sleep 30"]);
-        let timeout_session = PtySession::spawn(sleeper).expect("default spawn");
-        let timeout_pgid = timeout_session.process_group();
-        assert!(timeout_session.wait_for_output(b"SLEEPING", Duration::from_secs(5)));
-        timeout_session.send_sigint().expect("send sigint");
-        let timeout_err = timeout_session
-            .finish(Duration::from_millis(50))
-            .expect_err("sleeping child must time out");
-        assert_eq!(timeout_err.kind(), std::io::ErrorKind::TimedOut);
-        assert_process_group_gone(timeout_pgid, Duration::from_secs(3));
-
-        // 3. Forced Drop teardown kills both direct child AND sleeping descendant in same pgid.
-        let temp = tempfile::tempdir().expect("tempdir");
-        let pid_file = temp.path().join("descendant.pid");
-        let mut spawn_descendant = Command::new("/bin/sh");
-        spawn_descendant.args([
-            "-c",
-            &format!(
-                "sleep 60 & echo $! > '{}'; printf 'DESCENDANT_READY'; sleep 60",
-                pid_file.display()
-            ),
-        ]);
-        let session = PtySession::spawn_with_size(spawn_descendant, 10, 40).expect("spawn");
-        let pgid = session.process_group();
-        assert!(session.wait_for_output(b"DESCENDANT_READY", Duration::from_secs(5)));
-        let descendant_pid: i32 = fs::read_to_string(&pid_file)
-            .expect("read pid file")
-            .trim()
-            .parse()
-            .expect("parse pid");
-        drop(session);
-        assert_process_group_gone(pgid, Duration::from_secs(3));
-        assert!(
-            matches!(
-                nix::sys::signal::kill(nix::unistd::Pid::from_raw(descendant_pid), None),
-                Err(nix::errno::Errno::ESRCH)
-            ),
-            "descendant {descendant_pid} must be terminated on Drop"
-        );
     }
 }

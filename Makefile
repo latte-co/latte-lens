@@ -15,6 +15,8 @@ E2E_COVERAGE_IGNORE_REGEX ?= (/crates/latte-term-test/|/preview/|/(clipboard|con
 E2E_COVERAGE_TARGET_DIR ?= target/llvm-cov-e2e
 BINARY := latte-lens
 E2E_ARTIFACT_DIR ?= target/e2e-artifacts
+# Rust PTY E2E failure SVGs land beside the Python harness artifacts so CI uploads both.
+TERM_HARNESS_ARTIFACT_DIR ?= $(E2E_ARTIFACT_DIR)/term-harness
 
 .DEFAULT_GOAL := help
 
@@ -42,12 +44,13 @@ lint: ## Run Clippy across the workspace with warnings denied
 	$(CARGO) clippy --workspace --all-targets --all-features --locked -- -D warnings
 
 test: ## Run workspace unit and integration tests
-	$(CARGO) test --workspace --all-targets --all-features --locked
+	LATTE_E2E_ARTIFACT_DIR='$(TERM_HARNESS_ARTIFACT_DIR)' $(CARGO) test --workspace --all-targets --all-features --locked
+	$(CARGO) test -p latte-term-test --no-default-features --locked
 
 test-term-harness: ## Run shared latte-term-test crate tests and Rust PTY E2E smoke
 	$(CARGO) test -p latte-term-test --all-targets --all-features --locked
 	$(CARGO) test -p latte-term-test --no-default-features --locked
-	$(CARGO) test --locked --test e2e_pty_term_test
+	LATTE_E2E_ARTIFACT_DIR='$(TERM_HARNESS_ARTIFACT_DIR)' $(CARGO) test --locked --test e2e_pty_term_test
 
 test-navigation-real: ## Run real framed-LSP and process-tree lifecycle journeys
 	$(CARGO) test --locked --features navigation-test-support --test app_tui_integration production_spawner_runs_framed_definition_journey -- --nocapture
