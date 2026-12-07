@@ -757,8 +757,10 @@ fn drain_pty(mut master: File, capture: &SharedCapture) {
             Readiness::Data => {}
         }
         let count = match master.read(&mut buffer) {
-            // `0` means every slave descriptor is closed; an error means the master is gone.
-            Ok(0) | Err(_) => break,
+            // `0` means every slave descriptor is closed; retry transient interrupts.
+            Ok(0) => break,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
             Ok(count) => count,
         };
         capture.process(&buffer[..count]);

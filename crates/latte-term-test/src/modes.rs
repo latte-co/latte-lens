@@ -322,6 +322,14 @@ impl ModeScanner {
             Some(b'?' | b'>' | b'<' | b'=') => (&raw[..1], &raw[1..]),
             _ => ("", raw),
         };
+        // Any intermediate byte (`0x20..=0x2f`) or second private marker (`<=>?`) changes the CSI
+        // dispatch signature or enters `vte`'s ignore state, so drop the entire sequence.
+        if !body
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'))
+        {
+            return None;
+        }
 
         let mut transition = None;
         match (prefix, final_byte) {

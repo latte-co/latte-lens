@@ -10,11 +10,11 @@
 // configuration instead of breaking `cargo doc -D warnings` in the other.
 #![cfg_attr(
     all(unix, feature = "local-pty"),
-    doc = "- **Local PTY (`feature = \"local-pty\", Unix)**: [`PtySession`] with `/dev/tty` isolation on by default (`PtyOptions::isolate_tty`), a stoppable drain, `resize` + `SIGWINCH`, and bounded whole-process-group `killpg` cleanup."
+    doc = "- **Local PTY (`feature = \"local-pty\"`, Unix)**: [`PtySession`] with `/dev/tty` isolation on by default (`PtyOptions::isolate_tty`), a stoppable drain, `resize` + `SIGWINCH`, and bounded whole-process-group `killpg` cleanup."
 )]
 #![cfg_attr(
     not(all(unix, feature = "local-pty")),
-    doc = "- **Local PTY (`feature = \"local-pty\", Unix)**: `PtySession`, a driver for real product binaries. It is only compiled when the feature is enabled on a Unix target."
+    doc = "- **Local PTY (`feature = \"local-pty\"`, Unix)**: `PtySession`, a driver for real product binaries. It is only compiled when the feature is enabled on a Unix target."
 )]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

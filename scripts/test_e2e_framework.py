@@ -282,11 +282,18 @@ class TerminalScreenTests(unittest.TestCase):
     def test_mode_scanner_only_bare_digits_form_a_private_mode(self) -> None:
         # `int()` also accepts a sign, inner spaces, and underscores. `vte` treats those bytes as
         # an intermediate or a final byte, so neither may toggle the ledger.
-        for token in (b"+1049", b"-1049", b"1 049", b"1_049", b""):
+        for token in (b"+1049", b"-1049", b"1 049", b"1_049", b"", b"1049;1$", b"1049;1?2"):
             with self.subTest(token=token):
                 screen = TerminalScreen(columns=20, rows=2)
                 screen.feed(b"\x1b[?" + token + b"h")
                 self.assertNotIn(1049, screen.modes.active_private)
+
+        # Intermediate bytes must also suppress Kitty keyboard stack pushes and pops.
+        screen = TerminalScreen(columns=20, rows=2)
+        screen.feed(b"\x1b[>1$u")
+        self.assertEqual(screen.modes.summary()["kitty_keyboard_pushes"], 0)
+        screen.feed(b"\x1b[>1u\x1b[<1$u")
+        self.assertEqual(screen.modes.kitty_depth, 1)
 
     def test_mode_scanner_state_survives_chunk_boundaries(self) -> None:
         screen = TerminalScreen(columns=20, rows=2)

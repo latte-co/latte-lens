@@ -53,9 +53,17 @@ fn scanner_ignores_noise_inside_csi_parameters_like_vte() {
     // `vte` keeps `:` sub-parameters attached to their parent, and vt100 only toggles bare modes.
     assert!(!modes_after(&[b"\x1b[?1049:1h"]).is_private_active(1049));
 
-    // An intermediate or a private marker after a parameter makes `vte` drop the sequence.
+    // An intermediate or a private marker after a parameter makes `vte` drop the entire sequence,
+    // including valid parameters that appeared earlier in the same CSI.
     assert!(!modes_after(&[b"\x1b[?1049$h"]).is_private_active(1049));
+    assert!(!modes_after(&[b"\x1b[?1049;1$h"]).is_private_active(1049));
+    assert!(!modes_after(&[b"\x1b[?1049;1?2h"]).is_private_active(1049));
     assert!(!modes_after(&[b"\x1b[1?1049h"]).is_private_active(1049));
+    assert_eq!(
+        modes_after(&[b"\x1b[>1$u"]).summary().kitty_keyboard_pushes,
+        0
+    );
+    assert_eq!(modes_after(&[b"\x1b[>1u\x1b[<1$u"]).kitty_depth(), 1);
 }
 
 #[test]

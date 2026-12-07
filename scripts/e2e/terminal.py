@@ -616,6 +616,8 @@ class TerminalScreen:
             count = max(1, self._parameters(body, default=1)[0])
             self._erase_chars(count)
         elif final in ("h", "l") and prefix == "?":
+            if not self._is_csi_parameter_body(body):
+                return
             enabled = final == "h"
             for mode in self._private_modes(body):
                 self.modes.set_private(mode, enabled)
@@ -625,10 +627,18 @@ class TerminalScreen:
                     else:
                         self._leave_alt_screen()
         elif final == "u" and prefix == ">":
-            self.modes.push_kitty()
+            if self._is_csi_parameter_body(body):
+                self.modes.push_kitty()
         elif final == "u" and prefix == "<":
-            count = self._parameters(body, default=1)[0]
-            self.modes.pop_kitty(count)
+            if self._is_csi_parameter_body(body):
+                count = self._parameters(body, default=1)[0]
+                self.modes.pop_kitty(count)
+
+    @staticmethod
+    def _is_csi_parameter_body(body: str) -> bool:
+        """Return whether `body` contains only CSI parameter bytes (`0-9`, `;`, `:`)."""
+
+        return all("0" <= char <= "9" or char in ";:" for char in body)
 
     @staticmethod
     def _parameters(parameters: str, default: int) -> list[int]:

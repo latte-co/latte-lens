@@ -78,4 +78,4 @@ Supported presets across both Rust (`ThemePreset`) and Python (`--theme-preset`)
 - `make test` runs the workspace tests, the crate's `--no-default-features` tests, and the Rust production-binary PTY test (POSIX only). PTY failure SVGs are written to `target/e2e-artifacts/term-harness/` and uploaded by CI's `test` job.
 - The Windows job runs the workspace tests, which includes the crate's cross-platform unit tests; `PtySession` tests stay POSIX-only.
 - The workspace uses Cargo resolver 3, the edition 2024 default with MSRV-aware fallback.
-- The crate counts toward the 93% UT coverage denominator and is excluded from the E2E (85%) and Agent (80%) denominators.
+- The crate counts toward the 93% UT coverage denominator and is excluded from the E2E (85%) denominator.
