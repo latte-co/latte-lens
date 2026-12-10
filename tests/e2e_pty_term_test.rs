@@ -6,7 +6,7 @@ use latte_term_test::{
 
 #[test]
 fn stream_emulator_contract_supports_incremental_rpc_terminal_consumers() {
-    // Mirrors how `continue-server` feeds `TerminalOutput` bytes into `latte-term-test`
+    // Mirrors how `latte-work-server` feeds `TerminalOutput` bytes into `latte-term-test`
     // without requiring `local-pty`.
     let mut emulator = TerminalEmulator::new(12, 60);
     emulator.enable_recording();
@@ -46,15 +46,203 @@ fn stream_emulator_contract_supports_incremental_rpc_terminal_consumers() {
 }
 
 #[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use latte_term_test::{PtySession, TerminalScreen};
+
+/// Scrollback capacity used for both the live session and the resize baseline replay.
+#[cfg(unix)]
+const SCROLLBACK: usize = 128;
+
+/// Width of the right-aligned header refresh button (`" r  Refresh "` / `" ⟳  Working "`).
+#[cfg(unix)]
+const HEADER_REFRESH_WIDTH: u16 = 12;
+
+/// Mirrors `ui::tree_panel_width(total_width, None)` for default sidebar layout checks.
+#[cfg(unix)]
+fn expected_default_divider_column(cols: u16) -> u16 {
+    (cols.saturating_mul(36) / 100).clamp(16, 36)
+}
+
+/// Checks geometry-bound anchors of Latte Lens's Files screen at `expected = (rows, cols)`.
+///
+/// An ordinary status or text update at the old viewport size cannot satisfy these anchors:
+/// - the top-right header refresh label is pinned to the right edge (`cols - 12..cols`) on row 1;
+/// - the Tree footer is pinned to the bottom row (`rows - 1`), and when growing vertically the
+///   previous bottom row is cleared back to body space;
+/// - the tree/content vertical divider moves to `expected_default_divider_column(cols)` and spans
+///   down to the bottom body row (`rows - 2`).
+#[cfg(unix)]
+fn latte_lens_layout_matches(
+    screen: &TerminalScreen,
+    expected: (u16, u16),
+    previous_rows: Option<u16>,
+    previous_divider: Option<u16>,
+) -> bool {
+    let (rows, cols) = expected;
+    if screen.size() != expected || rows < 4 || cols <= HEADER_REFRESH_WIDTH {
+        return false;
+    }
+
+    let right_header = screen.region_text(
+        1,
+        cols.saturating_sub(HEADER_REFRESH_WIDTH),
+        1,
+        HEADER_REFRESH_WIDTH,
+    );
+    let header_aligned = right_header.contains("Refresh") || right_header.contains("Working");
+    if !header_aligned {
+        return false;
+    }
+
+    let footer_row = screen.row(rows - 1);
+    if !footer_row.starts_with(" Tree ") {
+        return false;
+    }
+    if let Some(old_rows) = previous_rows
+        && old_rows < rows
+        && screen.row(old_rows - 1).starts_with(" Tree ")
+    {
+        return false;
+    }
+
+    let divider = expected_default_divider_column(cols);
+    let rules = screen.vertical_rule_columns("│┃");
+    if !rules.contains(&divider) {
+        return false;
+    }
+    if let Some(old_divider) = previous_divider
+        && old_divider != divider
+        && rules.contains(&old_divider)
+    {
+        return false;
+    }
+    screen
+        .cell(rows - 2, divider)
+        .is_some_and(|cell| matches!(cell.contents(), "│" | "┃"))
+}
+
+/// Waits until the product has actually reflowed its layout for `to` after a live resize.
+///
+/// Comparing against a replayed pre-resize frame alone would still accept an ordinary status
+/// update that changed a line without reflowing for `to`. Requiring a geometry-bound `layout_ready`
+/// predicate that fails on the untouched resized replay ensures the product repainted for the new
+/// viewport dimensions.
+#[cfg(unix)]
+fn wait_for_resize_reflow(
+    session: &PtySession,
+    output_before_resize: &[u8],
+    from: (u16, u16),
+    to: (u16, u16),
+    markers: &[&str],
+    layout_ready: impl Fn(&TerminalScreen) -> bool,
+    timeout: Duration,
+) -> bool {
+    let mut replay = TerminalEmulator::with_scrollback(from.0, from.1, SCROLLBACK);
+    replay.process(output_before_resize);
+    replay.resize(to.0, to.1);
+    let replay_screen = replay.screen();
+    assert!(
+        !layout_ready(&replay_screen),
+        "resize reflow predicate must not already hold on the untouched resized frame"
+    );
+    let untouched = replay_screen.rows();
+
+    let repainted = session.wait_for_screen(timeout, |screen| {
+        screen.size() == to
+            && markers.iter().all(|marker| screen.contains(marker))
+            && layout_ready(screen)
+            && screen.rows() != untouched
+    });
+    // The product must also have written something after the resize was requested.
+    repainted && session.output().len() > output_before_resize.len()
+}
+
+/// Guards the oracle above: a program that ignores `SIGWINCH` — even if it keeps writing ordinary
+/// status updates that mutate screen rows and grow output — must not be reported as reflowed.
+#[cfg(unix)]
+#[test]
+fn resize_oracle_ignores_status_updates_without_geometry_reflow() {
+    use latte_term_test::{PtyOptions, TerminalEmulator};
+    use std::process::Command;
+
+    // Draws an 8x40 frame with a right-aligned edge marker at col 36 and footer on row 7, then
+    // ignores SIGWINCH and writes an ordinary status update on row 2 after the resize.
+    let script = concat!(
+        "trap '' WINCH; ",
+        "printf '\\033[1;1HHEADER\\033[1;37HEDGE\\033[2;1HSTATUS_0\\033[8;1HFOOTER'; ",
+        "IFS= read -r _; ",
+        "printf '\\033[2;1HSTATUS_AFTER_RESIZE'; ",
+        "sleep 5"
+    );
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    let mut session = PtySession::spawn_with_options(
+        command,
+        PtyOptions {
+            rows: 8,
+            cols: 40,
+            scrollback: SCROLLBACK,
+            ..PtyOptions::default()
+        },
+    )
+    .expect("spawn sh in PTY");
+    assert!(session.wait_for_screen_text(
+        &["HEADER", "EDGE", "STATUS_0", "FOOTER"],
+        &[],
+        Duration::from_secs(5),
+    ));
+
+    let output_before_resize = session.output();
+    session.resize(6, 24).expect("resize");
+
+    // Trigger an ordinary status update after the resize so both `output().len()` and
+    // `screen.rows()` genuinely change without any geometry reflow.
+    session.write(b"\n").expect("trigger status update");
+    assert!(session.wait_for_screen_text(&["STATUS_AFTER_RESIZE"], &[], Duration::from_secs(5)));
+
+    let mut replay = TerminalEmulator::with_scrollback(8, 40, SCROLLBACK);
+    replay.process(&output_before_resize);
+    replay.resize(6, 24);
+    assert!(
+        session.output().len() > output_before_resize.len(),
+        "expected ordinary status output after resize"
+    );
+    assert_ne!(
+        session.screen().rows(),
+        replay.screen().rows(),
+        "expected status updates to alter screen rows without reflowing geometry"
+    );
+
+    let reflowed_to_6x24 = |screen: &TerminalScreen| {
+        screen.size() == (6, 24)
+            && screen.region_text(0, 20, 1, 4).contains("EDGE")
+            && screen.row(5).contains("FOOTER")
+    };
+    assert!(
+        !wait_for_resize_reflow(
+            &session,
+            &output_before_resize,
+            (8, 40),
+            (6, 24),
+            &["HEADER"],
+            reflowed_to_6x24,
+            Duration::from_millis(300),
+        ),
+        "ordinary status updates without geometry reflow must not satisfy the resize oracle"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_restoration() {
     use std::fs;
     use std::path::Path;
     use std::process::Command;
-    use std::time::Duration;
 
     use latte_term_test::{
-        PtyOptions, PtySession, TerminalColor, input, maybe_write_failure_svg, write_asciicast_v2,
+        PtyOptions, TerminalColor, input, maybe_write_failure_svg, write_asciicast_v2,
         write_screen_svg,
     };
 
@@ -131,8 +319,9 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
         PtyOptions {
             rows: 30,
             cols: 120,
-            scrollback: 128,
+            scrollback: SCROLLBACK,
             record_cast: true,
+            ..PtyOptions::default()
         },
     )
     .expect("spawn latte-lens in PTY");
@@ -171,21 +360,42 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
         "expected TrueColor RGB foreground styles under COLORTERM=truecolor"
     );
 
-    // Live resize + redraw while keeping TerminalModes ledger intact.
+    // Live resize + geometry reflow while keeping TerminalModes ledger intact.
+    assert!(
+        latte_lens_layout_matches(&initial_screen, (30, 120), None, None),
+        "initial 30x120 layout did not match expected geometry:\n{}",
+        initial_screen.frame_dump()
+    );
+    let initial_divider = expected_default_divider_column(120);
+    let output_before_resize = session.output();
     session.resize(24, 96).expect("resize down");
     assert!(
-        session.wait_for_screen(Duration::from_secs(5), |screen| {
-            screen.size() == (24, 96) && screen.contains("LATTE LENS")
-        }),
-        "24x96 viewport did not redraw:\n{}",
+        wait_for_resize_reflow(
+            &session,
+            &output_before_resize,
+            (30, 120),
+            (24, 96),
+            &["LATTE LENS"],
+            |screen| latte_lens_layout_matches(screen, (24, 96), Some(30), Some(initial_divider)),
+            Duration::from_secs(5),
+        ),
+        "24x96 viewport did not reflow:\n{}",
         session.screen().frame_dump()
     );
+    let compact_divider = expected_default_divider_column(96);
+    let output_before_resize = session.output();
     session.resize(30, 120).expect("resize restore");
     assert!(
-        session.wait_for_screen(Duration::from_secs(5), |screen| {
-            screen.size() == (30, 120) && screen.contains("alpha.rs")
-        }),
-        "30x120 viewport did not redraw:\n{}",
+        wait_for_resize_reflow(
+            &session,
+            &output_before_resize,
+            (24, 96),
+            (30, 120),
+            &["alpha.rs"],
+            |screen| latte_lens_layout_matches(screen, (30, 120), Some(24), Some(compact_divider)),
+            Duration::from_secs(5),
+        ),
+        "30x120 viewport did not reflow:\n{}",
         session.screen().frame_dump()
     );
 
@@ -228,15 +438,25 @@ fn production_latte_lens_pty_verifies_foreground_only_truecolor_resize_and_mode_
         "terminal modes leaked after exit: {:?}",
         report.modes
     );
-    for expected in [1000_u16, 1002, 1003, 1006, 1049, 2004] {
+    for expected in [1000_u16, 1002, 1003, 1015, 1006, 1049, 2004] {
         assert!(
             report.modes.disabled_private_modes.contains(&expected),
             "expected ?{expected} to be disabled on exit: {:?}",
             report.modes
         );
     }
-    assert_eq!(report.modes.kitty_keyboard_pushes, 1);
-    assert_eq!(report.modes.kitty_keyboard_pops, 1);
+    // Latte Lens pushes the Kitty keyboard protocol once it is enabled. What must hold is that
+    // every push is paired with a pop, not how many pushes a given startup produced.
+    assert!(
+        report.modes.kitty_keyboard_pushes > 0,
+        "expected at least one Kitty keyboard push: {:?}",
+        report.modes
+    );
+    assert_eq!(
+        report.modes.kitty_keyboard_pops, report.modes.kitty_keyboard_pushes,
+        "unbalanced Kitty keyboard stack: {:?}",
+        report.modes
+    );
     assert_eq!(report.modes.kitty_keyboard_depth, 0);
 
     // Verify deterministic SVG and asciicast v2 byproducts from the same E2E run.

@@ -1,12 +1,13 @@
 //! Zero-dependency SVG renderer, asciicast v2 recorder, and opt-in Retina PNG exporter.
 
 use std::fmt::Write as _;
-use std::fs;
-use std::io;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -457,13 +458,27 @@ pub fn find_chrome_binary(override_path: Option<&Path>) -> Option<PathBuf> {
     None
 }
 
+/// Longest [`export_screen_png`] waits for Chrome before killing it, matching the Python harness.
+const CHROME_EXPORT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often Chrome is polled for exit while the export deadline counts down.
+const CHROME_POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Most Chrome stderr text kept in an export failure message.
+const MAX_CHROME_STDERR_BYTES: usize = 2 * 1024;
+
+/// Attempts made to allocate a scratch directory whose name does not collide.
+const TEMP_DIR_ATTEMPTS: u32 = 8;
+
 /// Opt-in Retina 2x PNG export via an isolated Headless Chrome/Chromium instance.
 ///
 /// Always passes an isolated `--user-data-dir` to avoid profile-lock collisions across
-/// consecutive captures. Intended for local docs/demo workflows outside CI gates.
+/// consecutive captures. Chrome is killed once it has run for 30 seconds. Intended for local
+/// docs/demo workflows outside CI gates.
 ///
 /// # Errors
-/// Returns an `io::Error` when Chrome/Chromium is unavailable or exits with failure.
+/// Returns an `io::Error` when Chrome/Chromium is unavailable, exits with failure, or exceeds the
+/// deadline.
 pub fn export_screen_png(
     screen: &TerminalScreen,
     output_path: &Path,
@@ -472,30 +487,84 @@ pub fn export_screen_png(
     window_chrome: bool,
     chrome_override: Option<&Path>,
 ) -> io::Result<()> {
+    let capture = PngCapture {
+        output_path,
+        preset,
+        title,
+        window_chrome,
+    };
+    screenshot_with_timeout(
+        screen,
+        &capture,
+        chrome_override,
+        CHROME_EXPORT_TIMEOUT,
+        &std::env::temp_dir(),
+    )
+}
+
+/// Where a PNG capture is written and how its frame is framed.
+struct PngCapture<'a> {
+    output_path: &'a Path,
+    preset: ThemePreset,
+    title: Option<&'a str>,
+    window_chrome: bool,
+}
+
+/// [`export_screen_png`] with an explicit Chrome deadline and scratch directory root.
+fn screenshot_with_timeout(
+    screen: &TerminalScreen,
+    capture: &PngCapture<'_>,
+    chrome_override: Option<&Path>,
+    timeout: Duration,
+    scratch_root: &Path,
+) -> io::Result<()> {
     let Some(chrome) = find_chrome_binary(chrome_override) else {
         return Err(io::Error::new(
-            io::ErrorKind::NotFound,
+            ErrorKind::NotFound,
             "Headless Chrome/Chromium was not found for PNG export; set LATTE_TERM_CHROME_BIN or use SVG export",
         ));
     };
-    if let Some(parent) = output_path.parent() {
+    if let Some(parent) = capture.output_path.parent() {
         fs::create_dir_all(parent)?;
     }
+    let scratch_dir = create_isolated_temp_dir(scratch_root, "latte-term-png")?;
+    // Every way out removes the scratch directory, including Chrome failures and timeouts.
+    let outcome = run_chrome(&chrome, screen, capture, &scratch_dir, timeout);
+    let _ = fs::remove_dir_all(&scratch_dir);
+    outcome
+}
+
+/// Renders `screen` and runs one headless Chrome capture inside `scratch_dir`.
+fn run_chrome(
+    chrome: &Path,
+    screen: &TerminalScreen,
+    capture: &PngCapture<'_>,
+    scratch_dir: &Path,
+    timeout: Duration,
+) -> io::Result<()> {
+    let PngCapture {
+        output_path,
+        preset,
+        title,
+        window_chrome,
+    } = *capture;
     let (rows, cols) = screen.size();
     let chrome_px = if window_chrome { 32.0 } else { 0.0 };
     let viewport_w = (f64::from(cols) * 8.43 + 74.0).round() as u32;
     let viewport_h = (f64::from(rows) * 20.0 + chrome_px + 72.0).round() as u32;
 
-    let temp_dir = create_isolated_temp_dir("latte-term-png")?;
-    let html_path = temp_dir.join("frame.html");
-    let profile_dir = temp_dir.join("chrome-profile");
+    let html_path = scratch_dir.join("frame.html");
+    let profile_dir = scratch_dir.join("chrome-profile");
+    // Stderr goes to a file so a verbose failure cannot wedge a pipe while Chrome is polled.
+    let stderr_path = scratch_dir.join("chrome-stderr.log");
     fs::write(
         &html_path,
         render_screen_html(screen, preset, title, window_chrome),
     )?;
+    let stderr = File::create(&stderr_path)?;
 
-    let file_uri = format!("file://{}", html_path.display());
-    let output = Command::new(&chrome)
+    let file_uri = page_uri(&html_path);
+    let mut child = Command::new(chrome)
         .args([
             "--headless=new",
             "--disable-gpu",
@@ -508,26 +577,140 @@ pub fn export_screen_png(
             &format!("--screenshot={}", output_path.display()),
             &file_uri,
         ])
-        .output();
-    let _ = fs::remove_dir_all(&temp_dir);
-    let output = output?;
-    if !output.status.success() || !output_path.is_file() {
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(stderr))
+        .spawn()?;
+    let status = wait_for_exit(&mut child, timeout)?;
+
+    if !status.success() || !output_path.is_file() {
         return Err(io::Error::other(format!(
-            "Headless Chrome PNG export failed (status={}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            "Headless Chrome PNG export failed (status={status}): {}",
+            stderr_tail(&chrome_stderr(&stderr_path))
         )));
     }
     Ok(())
 }
 
-fn create_isolated_temp_dir(prefix: &str) -> io::Result<PathBuf> {
-    let pid = std::process::id();
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!("{prefix}-{pid}-{nanos}-{seq}"));
-    fs::create_dir_all(&dir)?;
-    Ok(dir)
+/// Waits for `child` to exit and kills it once `timeout` has passed.
+fn wait_for_exit(child: &mut Child, timeout: Duration) -> io::Result<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                format!("Headless Chrome PNG export exceeded {timeout:?} and was killed"),
+            ));
+        }
+        thread::sleep(CHROME_POLL_INTERVAL);
+    }
 }
+
+/// Reads what Chrome wrote to `path`, keeping any byte sequence decodable for the error message.
+fn chrome_stderr(path: &Path) -> String {
+    String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).into_owned()
+}
+
+/// Keeps the tail of `text`, which is where Chrome reports the actual failure.
+fn stderr_tail(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() <= MAX_CHROME_STDERR_BYTES {
+        return trimmed.to_owned();
+    }
+    let mut start = trimmed.len() - MAX_CHROME_STDERR_BYTES;
+    while !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    trimmed[start..].to_owned()
+}
+
+/// Builds the `file:` URL Chrome loads for `path`.
+fn page_uri(path: &Path) -> String {
+    file_uri(&path.to_string_lossy(), cfg!(windows))
+}
+
+/// Encodes a filesystem path as a `file:` URL.
+///
+/// Characters outside the unreserved set, including spaces, `#`, `?`, and non-ASCII text,
+/// otherwise change how Chrome interprets the URL instead of naming the file. Windows separators
+/// are rewritten to `/`, and the colon of a drive letter stays literal, because a percent-encoded
+/// backslash or drive letter does not name a file for Chrome.
+fn file_uri(path: &str, windows: bool) -> String {
+    let slashes = if windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let keep = windows.then_some(b':');
+    // `\\server\share\frame.html` is `file://server/share/frame.html`: the share is the authority.
+    let share = if windows {
+        slashes.strip_prefix("//")
+    } else {
+        None
+    };
+    if let Some(share) = share {
+        return format!("file://{}", percent_encode(share, keep));
+    }
+    // Every other path belongs to a `file:///` URL with an empty authority. A drive letter or a
+    // relative path needs the leading slash that an absolute POSIX path already carries.
+    let rooted = if slashes.starts_with('/') {
+        slashes
+    } else {
+        format!("/{slashes}")
+    };
+    format!("file://{}", percent_encode(&rooted, keep))
+}
+
+/// Percent-encodes `text`, keeping the characters a URL path may contain and, when given, `keep`.
+fn percent_encode(text: &str, keep: Option<u8>) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for &byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                encoded.push(char::from(byte));
+            }
+            _ if Some(byte) == keep => encoded.push(char::from(byte)),
+            _ => write!(encoded, "%{byte:02X}").expect("writing to a String cannot fail"),
+        }
+    }
+    encoded
+}
+
+/// Creates a private scratch directory for one Chrome run under `root`.
+fn create_isolated_temp_dir(root: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let pid = std::process::id();
+    for _ in 0..TEMP_DIR_ATTEMPTS {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = root.join(format!("{prefix}-{pid}-{nanos}-{seq}"));
+        // The directory holds the rendered frame and Chrome's profile: keep it private. Only
+        // Unix takes a mode here, which is why the builder stays immutable on other platforms.
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            // `create` is atomic, so a name collision is reported instead of shared.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        ErrorKind::AlreadyExists,
+        "could not allocate a unique Chrome scratch directory",
+    ))
+}
+
+#[cfg(test)]
+mod tests;

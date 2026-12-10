@@ -8,13 +8,15 @@ import signal
 import subprocess
 import time
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, Sequence, cast
 
 from .fixtures import ExternalIsolationOracle, ReadOnlyOracle, Sandbox
 from .scenarios import ScenarioCase, ScenarioContext
-from .terminal import E2EAssertionError, MAX_EVIDENCE_BYTES, PtySession
+from .terminal import E2EAssertionError, MAX_EVIDENCE_BYTES, PtySession, TerminalScreen
 from .visual import (
     DEFAULT_THEME_PRESET,
+    MISSING_CHROME_MESSAGE,
+    find_chrome_binary,
     get_theme_preset,
     render_screen_png,
     write_asciicast,
@@ -75,6 +77,97 @@ def _write_json(path: Path, value: object) -> None:
     )
 
 
+def _require_chrome(export_png_dir: Path | None) -> None:
+    """Fail before any journey runs when PNG export is requested without a browser."""
+
+    if export_png_dir is not None and find_chrome_binary() is None:
+        raise RuntimeError(MISSING_CHROME_MESSAGE)
+
+
+def _export_visual_artifacts(
+    *,
+    case_id: str,
+    status: str,
+    failure_kind: str | None,
+    exported_screen: TerminalScreen,
+    theme_preset: str,
+    columns: int,
+    rows: int,
+    cast_events: Sequence[tuple[float, str, str]],
+    artifact_directory: Path | None,
+    export_svg_dir: Path | None,
+    export_png_dir: Path | None,
+    record_cast_dir: Path | None,
+) -> tuple[dict[str, str], list[str]]:
+    """Write every requested visual artifact with each exporter isolated from the others.
+
+    Returns the artifact paths and one bounded message per exporter that failed, so a broken
+    PNG export can never skip the SVG or asciicast written after it. A passing case also drops
+    a stale `<case>-failure.svg`, so an older failing run is never mistaken for the current one.
+    """
+
+    visual_artifacts: dict[str, str] = {}
+    errors: list[str] = []
+    title = f"latte-lens · {case_id}"
+
+    def run_export(label: str, exporter: Callable[[], Path]) -> None:
+        try:
+            visual_artifacts[label] = str(exporter())
+        except Exception as error:  # exports are evidence, never journey logic
+            errors.append(f"{label}: {_bounded_message(error)}")
+
+    if artifact_directory is not None:
+        failure_svg = artifact_directory / f"{case_id}-failure.svg"
+        if status == "passed":
+            try:
+                failure_svg.unlink(missing_ok=True)
+            except OSError as error:
+                errors.append(f"stale failure svg: {_bounded_message(error)}")
+        else:
+            run_export(
+                "failure_svg",
+                lambda: write_screen_svg(
+                    exported_screen,
+                    failure_svg,
+                    preset=theme_preset,
+                    title=f"{title} ({failure_kind or 'failed'})",
+                ),
+            )
+    if export_svg_dir is not None:
+        run_export(
+            "svg",
+            lambda: write_screen_svg(
+                exported_screen,
+                export_svg_dir / f"{case_id}.svg",
+                preset=theme_preset,
+                title=title,
+            ),
+        )
+    if export_png_dir is not None:
+        run_export(
+            "png",
+            lambda: render_screen_png(
+                exported_screen,
+                export_png_dir / f"{case_id}.png",
+                preset=theme_preset,
+                title=title,
+            ),
+        )
+    if record_cast_dir is not None:
+        run_export(
+            "cast",
+            lambda: write_asciicast(
+                record_cast_dir / f"{case_id}.cast",
+                columns,
+                rows,
+                cast_events,
+                preset=theme_preset,
+                title=title,
+            ),
+        )
+    return visual_artifacts, errors
+
+
 def run_case(
     case: ScenarioCase,
     binary: Path,
@@ -90,6 +183,7 @@ def run_case(
     record_cast_dir: Path | None = None,
 ) -> tuple[dict[str, object], dict[str, object]]:
     get_theme_preset(theme_preset)
+    _require_chrome(export_png_dir)
     started = time.monotonic()
     sandbox = Sandbox(case.id)
     environment = sandbox.environment(clipboard_mode)
@@ -135,51 +229,34 @@ def run_case(
             process_receipt = session.cleanup_receipt()
         sandbox_receipt = sandbox.cleanup()
 
+    # Visual export is evidence collection outside the scenario's hard deadline. Its wall time
+    # is reported separately so the suite budget only charges journey time.
+    export_seconds = 0.0
     if session is not None:
-        exported_screen = session.export_screen()
-        visual_artifacts: dict[str, str] = {}
-        try:
-            if status != "passed" and artifact_directory is not None:
-                failure_svg = write_screen_svg(
-                    exported_screen,
-                    artifact_directory / f"{case.id}-failure.svg",
-                    preset=theme_preset,
-                    title=f"latte-lens · {case.id} ({failure_kind or 'failed'})",
-                )
-                visual_artifacts["failure_svg"] = str(failure_svg)
-            if export_svg_dir is not None:
-                svg_path = write_screen_svg(
-                    exported_screen,
-                    export_svg_dir / f"{case.id}.svg",
-                    preset=theme_preset,
-                    title=f"latte-lens · {case.id}",
-                )
-                visual_artifacts["svg"] = str(svg_path)
-            if export_png_dir is not None:
-                png_path = render_screen_png(
-                    exported_screen,
-                    export_png_dir / f"{case.id}.png",
-                    preset=theme_preset,
-                    title=f"latte-lens · {case.id}",
-                )
-                visual_artifacts["png"] = str(png_path)
-            if record_cast_dir is not None:
-                cast_path = write_asciicast(
-                    record_cast_dir / f"{case.id}.cast",
-                    columns,
-                    rows,
-                    session.cast_events,
-                    preset=theme_preset,
-                    title=f"latte-lens · {case.id}",
-                )
-                visual_artifacts["cast"] = str(cast_path)
-        except Exception as export_error:
+        export_started = time.monotonic()
+        visual_artifacts, export_errors = _export_visual_artifacts(
+            case_id=case.id,
+            status=status,
+            failure_kind=failure_kind,
+            exported_screen=session.export_screen(),
+            theme_preset=theme_preset,
+            columns=columns,
+            rows=rows,
+            cast_events=session.cast_events,
+            artifact_directory=artifact_directory,
+            export_svg_dir=export_svg_dir,
+            export_png_dir=export_png_dir,
+            record_cast_dir=record_cast_dir,
+        )
+        export_seconds = time.monotonic() - export_started
+        if export_errors:
+            export_failure = "; ".join(export_errors)
             if status == "passed":
                 status = "failed"
                 failure_kind = "visual_export"
-                failure = _bounded_message(export_error)
+                failure = export_failure
             else:
-                evidence["visual_export_error"] = _bounded_message(export_error)
+                evidence["visual_export_error"] = export_failure
         if visual_artifacts:
             evidence["visual_artifacts"] = visual_artifacts
 
@@ -205,6 +282,8 @@ def run_case(
         "group": case.group,
         "status": status,
         "duration_seconds": duration,
+        # Wall time spent writing visual artifacts; excluded from the suite budget.
+        "export_seconds": round(export_seconds, 3),
         "assertion_count": len(evidence.get("assertions", [])),
         "terminal_bytes": evidence.get("terminal_bytes", 0),
         "read_only": oracle_evidence,
@@ -244,6 +323,7 @@ def run_suite(
     record_cast_dir: Path | None = None,
 ) -> dict[str, object]:
     get_theme_preset(theme_preset)
+    _require_chrome(export_png_dir)
     started = time.monotonic()
     suite_deadline = started + suite_budget_seconds
     original_clipboard: bytes | None = None
@@ -255,9 +335,12 @@ def run_suite(
 
     results: list[dict[str, object]] = []
     cleanup_receipts: list[dict[str, object]] = []
+    export_seconds_total = 0.0
     try:
         for case in cases:
-            remaining = suite_deadline - time.monotonic()
+            # Visual export is evidence collection, not scenario work: credit back what the
+            # earlier cases spent exporting so only journey time is charged to the suite budget.
+            remaining = suite_deadline - time.monotonic() + export_seconds_total
             result, cleanup = run_case(
                 case,
                 binary,
@@ -273,6 +356,7 @@ def run_suite(
             )
             results.append(result)
             cleanup_receipts.append(cleanup)
+            export_seconds_total += cast(float, result["export_seconds"])
     finally:
         if original_clipboard is not None:
             restore = subprocess.run(
@@ -292,6 +376,8 @@ def run_suite(
         "passed": passed,
         "failed": len(results) - passed,
         "duration_seconds": round(time.monotonic() - started, 3),
+        # Wall time spent writing visual artifacts; excluded from the suite budget.
+        "export_seconds": round(export_seconds_total, 3),
         "scenario_budget_seconds": scenario_budget_seconds,
         "suite_budget_seconds": suite_budget_seconds,
         "clipboard_mode": clipboard_mode,

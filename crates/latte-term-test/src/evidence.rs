@@ -29,6 +29,11 @@ pub struct CleanupReceipt {
     /// Whether forced `SIGTERM`/`SIGKILL` teardown was required.
     pub forced_termination: bool,
     /// Whether the child's entire process group reached `ESRCH`.
+    ///
+    /// A killed process that its parent has not collected yet is a zombie, and a zombie keeps its
+    /// process group answerable. Orphans are collected by `init` within milliseconds, so only a
+    /// parent outside the group that never waits on its children can hold this at `false` until
+    /// the reap timeout expires.
     pub process_group_reaped: bool,
     /// Whether the PTY master descriptor was closed.
     pub pty_closed: bool,

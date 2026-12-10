@@ -43,6 +43,14 @@ jobs:
           shared-key: stable-${{ runner.os }}
           save-if: false
       - run: make test
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: latte-lens-test-${{ runner.os }}
+          path: target/e2e-artifacts
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 1
 
   msrv:
     name: MSRV (1.88.0)
@@ -74,8 +82,6 @@ jobs:
           save-if: false
       - run: make test-navigation-real
       - run: make e2e
-      - run: make agent-e2e-tui
-      - run: make agent-package-negative
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -120,21 +126,6 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 1
-  coverage-agent:
-    name: Coverage - Agent Core (80%)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: stable-${{ runner.os }}
-          save-if: false
-      - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: make coverage-agent
 
   windows:
     name: Windows tests and package
@@ -185,7 +176,7 @@ jobs:
           repeated_real_crashes_back_off_and_fifth_failure_stops_spawning
           -- --ignored --exact --nocapture
       - name: Run unit and integration tests in parallel
-        run: cargo test --all-targets --all-features --locked
+        run: cargo test --workspace --all-targets --all-features --locked
       - name: Build the release binary
         run: cargo build --release --locked
       - name: Package the Windows release
@@ -243,7 +234,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [static, test, msrv, e2e, coverage-unit, coverage-e2e, coverage-agent, windows, windows-msrv, package]
+    needs: [static, test, msrv, e2e, coverage-unit, coverage-e2e, windows, windows-msrv, package]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -256,7 +247,6 @@ jobs:
           E2E_RESULT: ${{ needs.e2e.result }}
           COVERAGE_UNIT_RESULT: ${{ needs['coverage-unit'].result }}
           COVERAGE_E2E_RESULT: ${{ needs['coverage-e2e'].result }}
-          COVERAGE_AGENT_RESULT: ${{ needs['coverage-agent'].result }}
           WINDOWS_RESULT: ${{ needs.windows.result }}
           WINDOWS_MSRV_RESULT: ${{ needs.windows-msrv.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
@@ -269,7 +259,6 @@ jobs:
             "$E2E_RESULT" \
             "$COVERAGE_UNIT_RESULT" \
             "$COVERAGE_E2E_RESULT" \
-            "$COVERAGE_AGENT_RESULT" \
             "$WINDOWS_RESULT" \
             "$WINDOWS_MSRV_RESULT" \
             "$PACKAGE_RESULT"; do

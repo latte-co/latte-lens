@@ -1,232 +1,295 @@
-# 快捷键设计规范
+# Keyboard Shortcuts Specification
 
-状态：已实现。本文定义 Latte Lens 的快捷键设计原则、作用域分组、完整清单与新增流程。
-canonical keymap 按作用域分组，不照搬任何桌面 IDE 的整套键位；代码实现、README controls
-与 footer help text 必须以本文为唯一事实来源。
+Status: Implemented. This document defines Latte Lens's shortcut design
+principles, scope groupings, complete canonical keymap, and process for adding
+new bindings. The canonical keymap is organized by scope rather than copied
+wholesale from any desktop IDE; source code, `docs/usage.md` controls, and footer
+help text must treat this document as the single source of truth.
 
-## 1. 概述
+## 1. Overview
 
-Latte Lens 的快捷键按"作用域"分组设计，而不是混用不同 IDE 的整套 keymap。每个作用域
-对应一种用户意图类别，使用固定的修饰符约定，降低记忆成本并避免终端兼容性问题。
+Latte Lens groups keyboard shortcuts by **scope** rather than mixing keymaps
+from multiple IDEs. Each scope represents one category of user intent with a
+consistent modifier convention, reducing memory overhead and avoiding terminal
+compatibility pitfalls.
 
-核心原则：
+Core principles:
 
-1. **作用域优先**：每个快捷键先归属于一个作用域，修饰符由作用域决定，不由功能优先级决定。
-2. **不照搬 IDE keymap**：不引入 VS Code、Vim、Emacs 或 Helix 的整套键位；只采纳符合终端
-   约束且助记清晰的少量约定。
-3. **终端友好**：不依赖 F 键、Command/Super 键、两段 chord 或多数终端无法稳定上报的组合。
-4. **单一事实来源**：代码、README controls 表与 footer help text 必须保持一致，以本文为准。
+1. **Scope first**: every binding belongs to a scope, and its modifier follows
+   the scope's convention rather than feature priority.
+2. **No wholesale IDE keymaps**: do not adopt entire VS Code, Vim, Emacs, or
+   Helix keymaps; borrow only a small set of terminal-friendly conventions with
+   clear mnemonics.
+3. **Terminal-friendly**: do not depend on F-keys, Command/Super keys,
+   two-key chords, or combinations that terminals fail to report reliably.
+4. **Single source of truth**: source code, the `docs/usage.md` controls table, and
+   footer help text must stay synchronized with this specification.
 
-## 2. 作用域分组与修饰符约定
+## 2. Scope Groupings and Modifier Conventions
 
-| 作用域 | 修饰符约定 | 适用场景 | 现有示例 |
+| Scope | Modifier Convention | Intended Use | Current Examples |
 | --- | --- | --- | --- |
-| 全局命令 | `Ctrl` + 助记字母 | 跨面板、跨视图的全局操作 | `Ctrl+P` tab 面板、`Ctrl+N` 新 tab 菜单、`Ctrl+F` 当前内容查找、`Ctrl+T` 工作区搜索、`Ctrl+B` 折叠/展开 Tree、`Ctrl+E` 发送选区到 agent |
-| 代码语义命令 | `Ctrl` + 助记字母 | 基于语言服务器的语义导航 | `Ctrl+D` Definition、`Ctrl+R` References、`Ctrl+O` Implementations、`Ctrl+S` Document Symbols |
-| 面板/树/视口移动 | 无修饰方向键或 TUI 单键 | 焦点移动、滚动、树展开折叠 | `↑/↓/←/→`、`j/k`、`h/l`、`Tab`、`Enter`、`[/]`、`{/}` |
-| 当前视图操作 | 无修饰小写单键 | 切换当前视图内容或刷新 | `p` Preview、`d` Diff、`r` Refresh、`q` Quit、`y/Y` 复制路径、`n/N` 更改文件、`x` 忽略错误 |
-| 历史方向 | `Alt` + 方向键 | 导航历史回退与前进 | `Alt+Left` Back、`Alt+Right` Forward |
-| 鼠标语义提示 | `Alt` + 鼠标 | 鼠标悬停 token 高亮与点击跳转 | `Alt+Moved` token 下划线、`Alt+左键` Definition |
-| 编辑模态 | 无修饰单键 / `Ctrl` + 助记 | 预览区文本编辑（`i` 进入） | `i` 进入编辑、`Ctrl+S` 保存、`Ctrl+Z` undo、`Ctrl+Y` redo、`Esc` 退出 |
+| Global commands | `Ctrl` + mnemonic letter | Cross-pane, cross-view global actions | `Ctrl+P` tab palette, `Ctrl+N` new-tab menu, `Ctrl+F` find in content, `Ctrl+T` workspace search, `Ctrl+B` toggle Tree sidebar, `Ctrl+E` send selection to agent |
+| Code semantic commands | `Ctrl` + mnemonic letter | Language-server semantic navigation | `Ctrl+D` Definition, `Ctrl+R` References, `Ctrl+O` Implementations, `Ctrl+S` Document Symbols |
+| Pane / tree / viewport movement | Unmodified arrows or single TUI keys | Focus switching, scrolling, tree expand/collapse | `↑/↓/←/→`, `j/k`, `h/l`, `Tab`, `Enter`, `[/]`, `{/}` |
+| Current view actions | Unmodified single letters | Switch view mode, open/refresh, copy paths | `p` Preview, `d` Diff, `m` Markdown render toggle, `o` external open, `r` Refresh, `q` Quit, `y/Y` copy path, `n/N` changed file, `x` ignore error |
+| Navigation history | `Alt` + arrow keys | Step backward/forward through navigation history | `Alt+Left` Back, `Alt+Right` Forward |
+| Mouse semantic hints & actions | `Alt` + mouse | Hover token highlight, jump to definition, and directory tab re-rooting | `Alt+Move` token underline, `Alt+left-click` Definition (Content) or re-root active Files tab (Tree directory) |
+| Edit mode | Unmodified keys / `Ctrl` + mnemonic | Modal text editing in Preview (`i` to enter) | `i` enter edit mode, `Ctrl+S` save, `Ctrl+Z` undo, `Ctrl+Y` redo, `Esc` exit |
 
-全局命令与代码语义命令均使用 `Ctrl` + 助记字母，但二者在不同的焦点与视图状态下生效：
-全局命令在任意焦点可用；代码语义命令只在 Content 焦点、`ContentMode::Preview`、无
-Search/Find/navigation results popup 时生效。
+Both global commands and code semantic commands use `Ctrl` + mnemonic letter,
+but they operate under distinct focus and view preconditions: global commands
+are available regardless of pane focus, while code semantic commands apply only
+when Content is focused in `ContentMode::Preview` with no Search, Find, or
+navigation-results popup open.
 
-## 3. 完整快捷键清单
+## 3. Complete Shortcut Reference
 
-### 3.1 全局命令
+### 3.1 Global Commands
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `Ctrl+P` | 打开 ⌘P tab 面板（tab 切换 + 文件打开） |
-| `Ctrl+N` | 打开「+」新 tab 菜单（Files / Review / Search / Chat） |
-| `Ctrl+W` | 关闭当前 tab（最后一个 tab 不可关） |
-| `Ctrl+B` | 折叠或展开 Tree 面板（VSCode 约定，B = sidebar） |
-| `/` | 打开文件搜索 popup |
-| `Ctrl+F` | 在当前 Preview 或 Diff 中查找 |
-| `Ctrl+Shift+F` / `Ctrl+T` | 打开工作区文本搜索 popup；`Ctrl+T` 用于无法区分 `Ctrl+Shift+F` 与 `Ctrl+F` 的终端 |
-| `Ctrl+C` | 无内容选择时立即退出；有选择时复制当前选择 |
-| `Ctrl+E` | 内容 Preview 或 Git Diff 存在选区且终端 workspace manager（如 Herdr）可用时，打开「发送选区到 agent」选择器；Preview 以 `path:行号` 锚点 + 围栏代码组装，Diff 选区从补丁的 `diff --git` 头推导文件、用 ` ```diff ` 围栏保留 `+/-` 原文（选区跨多个文件时回退纯文本），均可直接键入一行 `▎` 注释、`Tab` 切换纯文本，确认后暂存进目标 agent 输入框但不提交（另可在拖拽选区途中轻点 `Ctrl` 武装，松开鼠标即打开选择器）。选择器内：直接打字写注释、`↑/↓` 选 agent、`Tab` 切模板、`Enter` 暂存、`Esc` 取消 |
+| `Ctrl+P` | Open the `⌘P` tab palette (tab switching + file opening) |
+| `Ctrl+N` | Open the `+` new-tab menu (`Files` / `Review` / `Search`) |
+| `Ctrl+W` | Close the active tab (the last remaining tab cannot be closed) |
+| `Ctrl+B` | Collapse or expand the Tree sidebar (VS Code convention, `B` = sidebar) |
+| `/` | Open the file search popup |
+| `Ctrl+F` | Find within the current Preview or Diff |
+| `Ctrl+Shift+F` / `Ctrl+T` | Open the workspace text search popup (`Ctrl+T` supports terminals that cannot distinguish `Ctrl+Shift+F` from `Ctrl+F`) |
+| `Ctrl+C` | Exit immediately when no content selection is active; copy the active selection otherwise |
+| `Ctrl+Shift+C` | Copy the active content selection without quitting when nothing is selected |
+| `Ctrl+E` | When Content Preview or Git Diff has a non-empty selection and a terminal workspace manager (such as Herdr) is available, open the "Send selection to agent" picker. Preview selections build a `path:line` anchor plus fenced code; Diff selections infer the file from the nearest `diff --git` header and preserve `+/-` patch lines inside a ```` ```diff ```` fence (falling back to plain text across multiple files). Both support typing a single-line `▎` annotation, toggling plain text via `Tab`, and staging into the target agent composer without submitting (alternatively, tap `Ctrl` while dragging a selection to arm, then release the mouse button to open the picker). Inside the picker: type directly to annotate, `↑/↓` select agent, `Tab` toggle template, `Enter` stage, `Esc` cancel |
 
-### 3.2 代码语义命令
+### 3.2 Code Semantic Commands
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `Ctrl+D` | 请求 Definition；单个结果直接跳转，多个结果打开 navigation popup |
-| `Ctrl+R` | 查询 References；有结果时始终打开 results popup |
-| `Ctrl+O` | 查询 Implementations；有结果时始终打开 results popup，`O` 表示 Open implementations |
-| `Ctrl+S` | 打开 Document Symbols results popup |
+| `Ctrl+D` | Request Definition; jumps directly on a single result or opens the navigation popup on multiple results |
+| `Ctrl+R` | Query References; always opens the results popup when results exist |
+| `Ctrl+O` | Query Implementations; always opens the results popup when results exist (`O` = Open implementations) |
+| `Ctrl+S` | Open the Document Symbols results popup |
 
-### 3.3 面板/树/视口移动
+### 3.3 Pane / Tree / Viewport Movement
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `↑` / `↓` | 移动焦点树或滚动焦点内容 |
-| `←` / `→` | 焦点 Tree 或 Content |
-| `Shift+←` / `Shift+→` | 水平滚动 Diff/Info；Preview 自动换行 |
-| `j` / `k` | 焦点树中移动，或滚动焦点内容窗格 |
-| `h` / `l` | 焦点树或内容窗格 |
-| `Tab` / `Shift+Tab` | 循环切换打开的 tab |
-| `Enter` | 展开/折叠选定仓库/目录，或对选定文件/pointer diff 焦点 Content |
-| `1`-`9` | 切换到第 N 个打开的 tab |
-| `[` / `]` | 在焦点 Preview 内容中跳转到上一个/下一个可见折叠标记 |
-| `Enter` / `Space` | 在焦点 Preview 内容中切换当前标记处的折叠 |
-| `{` / `}` | 在焦点 Preview 内容中折叠或展开所有折叠 |
+| `↑` / `↓` | Move selection in the focused tree or scroll focused content |
+| `g` / `G` or `Home` / `End` | Jump to the first or last row in the focused tree, or top/bottom of focused content |
+| `PageUp` / `PageDown` | Scroll focused content by one viewport page |
+| `←` / `→` | Move focus between Tree and Content panes |
+| `Shift+←` / `Shift+→` | Horizontally scroll Diff/Info (Preview wraps automatically) |
+| `j` / `k` | Move selection in the focused tree or scroll focused content |
+| `h` / `l` | Move focus between Tree and Content panes |
+| `Tab` / `Shift+Tab` | Cycle through open tabs |
+| `Enter` | Expand/collapse the selected repository or directory, open the selected file in Lens Preview, or focus Content for an agent session |
+| `Backspace` | In a focused re-rooted `Files` tree, step up to the parent directory (within the workspace root) |
+| `1`–`9` | Switch directly to the Nth open tab |
+| `[` / `]` | Jump to the previous/next visible fold marker in focused Preview content |
+| `Enter` / `Space` | Toggle the fold at the current marker in focused Preview content |
+| `{` / `}` | Collapse or expand all folds in focused Preview content |
 
-### 3.4 当前视图操作
+### 3.4 Current View Actions
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `p` | 在右窗格显示 Preview |
-| `d` | 在右窗格显示 Diff |
-| `m` | Markdown Preview 中在原始编号源码视图与排版渲染视图间切换；Markdown 默认以源码视图打开，打开另一个 Markdown 文件重置为源码视图。仅当前文档为 `.md`/`.markdown` 时生效，其他视图/模态下为 no-op |
-| `r` | 刷新仓库状态 |
-| `q` | 1.5 秒内按两次退出；`Esc` 先关闭活动搜索 |
-| `y` | 复制选定路径的相对路径（符号链接取 link path）；目录加尾部 `/` |
-| `Y` | 复制选定路径的真实/绝对路径（符号链接取 resolved target）；目录加尾部 `/` |
-| `n` | Diff 中下一个更改文件 |
-| `N` | Diff 中上一个更改文件 |
-| `Space` | 标记显示的文件 diff 已审阅；再按清除标记 |
-| `x` | Review 树中忽略（或恢复）选中 issue / 仓库 / 目录组下的 discovery error |
+| `p` | Show Preview in the Content pane |
+| `d` | Show Diff in the Content pane |
+| `m` | Toggle between numbered source view and rendered Markdown view in Markdown Preview; Markdown opens in source view by default and resets to source when switching files. Active only for `.md`/`.markdown` files; no-op elsewhere |
+| `o` | Safely open the current file with the system default application (see [external-file-open.md](external-file-open.md)); press `o` again within 15 seconds to confirm unknown regular files |
+| `r` | Refresh repository state |
+| `Esc` | Close active popup/search, cancel pending navigation or image preview confirmation, or exit edit mode |
+| `q` | Close active popup/search first; otherwise press twice within 1.5 seconds to quit |
+| `y` | Copy the relative path of the selected item (link path for symlinks; trailing `/` for directories) |
+| `Y` | Copy the real/absolute path of the selected item (resolved target for symlinks; trailing `/` for directories) |
+| `n` | Jump to the next changed file in Diff |
+| `N` | Jump to the previous changed file in Diff |
+| `Space` | Mark the displayed file diff as reviewed; press again to clear |
+| `x` | Ignore (or restore) discovery errors under the selected issue, repository, or directory group in the Review tree |
 
-### 3.5 历史方向
+### 3.5 Navigation History
 
-| 按键 | 功能 |
+| Key | Action |
 | --- | --- |
-| `Alt+Left` | 回退到上一个成功导航位置 |
-| `Alt+Right` | 前进到下一个成功导航位置 |
+| `Alt+Left` | Go back to the previous successful navigation location |
+| `Alt+Right` | Go forward to the next successful navigation location |
 
-### 3.6 鼠标语义提示
+### 3.6 Mouse Semantic Hints and Actions
 
-| 按键 | 功能 |
+| Input | Action |
 | --- | --- |
-| `Alt` + 鼠标移动 | 在精确命中可导航 token 时给整个 token 加下划线 |
-| `Alt` + 左键 | 在精确鼠标 point 请求 Definition |
+| `Alt` + mouse move (Content) | Underline the entire navigable token under the exact cursor position |
+| `Alt` + left-click (Content) | Request Definition at the exact clicked point |
+| `Alt` + left-click (Tree directory) | Re-root the active Files tab at the clicked directory |
 
-### 3.7 编辑模态
+### 3.7 Edit Mode
 
-编辑模态通过 `i` 在 Content 焦点、Preview 模式、文本 provider 下进入。进入后拦截所有按键，
-全局命令与语义命令挂起，直到退出编辑。
+Edit mode is entered by pressing `i` while Content is focused in `Preview` mode
+on a text provider. Once active, edit mode intercepts all keys and suspends
+global and semantic shortcuts until edit mode exits.
 
-| 按键 | 功能 |
+| Key / Input | Action |
 | --- | --- |
-| `i` | 进入编辑模式（仅文本源码 Preview；Markdown 默认即源码视图；若手动切到排版渲染视图，需先按 `m` 回到源码，footer 会提示；图片 Preview 下 `i` 仍为确认终端渲染） |
-| 可打印字符 | 在 caret 处插入（有选区时替换选区） |
-| `Enter` | 插入换行 |
-| `Backspace` / `Delete` | 向后 / 向前删除 |
-| `←` / `→` / `↑` / `↓` | caret 移动（`Shift` 扩展选区） |
-| `Home` / `End` | 行首 / 行尾 |
-| `PageUp` / `PageDown` | 翻页 |
-| `Ctrl+Z` | undo（连续单字符插入 2s 内合并） |
-| `Ctrl+Y` | redo |
-| `Ctrl+S` | 保存（原子写 + 冲突检测）；**编辑模式下覆盖 Document Symbols 绑定** |
-| `Esc` | 退出编辑；dirty 时二次确认（再按 `Esc` 放弃 / `s` 保存退出） |
-| 鼠标单击 | 定位 caret |
-| 鼠标拖拽 | 扩展选区 |
-| 鼠标双击 | 选中词（UAX#29 词边界） |
-| 滚轮 | 滚动 |
-| 粘贴 | bracketed paste 多行插入 |
+| `i` | Enter edit mode (text source Preview only; Markdown defaults to source view—if currently in rendered view, press `m` first as hinted in the footer; on image previews, `i` continues to confirm terminal rendering) |
+| Printable characters | Insert at the caret (replaces any active selection) |
+| `Enter` | Insert a newline |
+| `Backspace` / `Delete` | Delete backward / forward |
+| `Tab` / `Shift+Tab` | Indent / outdent current line or selected lines |
+| `←` / `→` / `↑` / `↓` | Move caret (`Shift` extends selection) |
+| `Ctrl+Left` / `Ctrl+Right` | Move caret by word (`Shift` extends selection) |
+| `Home` / `End` | Move caret to start / end of line (`Shift` extends selection) |
+| `Ctrl+Home` / `Ctrl+End` | Move caret to start / end of document (`Shift` extends selection) |
+| `Ctrl+A` | Select all text in the edit buffer |
+| `Ctrl+C` | Copy selection (`Cmd+C` also accepted when the terminal forwards SUPER) |
+| `Ctrl+X` | Cut selection |
+| `Ctrl+F` | Find within the edit buffer (reuses preview find over the live lines) |
+| `Ctrl+Z` | Undo (consecutive single-character inserts within 2 s coalesce) |
+| `Ctrl+Y` | Redo |
+| `Ctrl+S` | Save atomically with conflict detection (stays in edit mode; overrides Document Symbols while editing; `Cmd+S` also accepted when SUPER is forwarded) |
+| `Esc` | Exit edit mode (restoring preview snapshot if unmodified, or reloading preview from disk if saved). When the buffer is dirty, the first `Esc` prompts confirmation: press `Esc` again to discard changes and exit, press `Ctrl+S` to save without exiting, or press any other key to cancel the prompt and continue editing |
+| Mouse single-click | Place caret |
+| Mouse drag | Extend selection |
+| Mouse double-click | Select word (UAX #29 word boundaries) |
+| Mouse wheel | Scroll viewport |
+| Paste | Multi-line insertion via bracketed paste |
 
-## 4. 设计规范
+## 4. Design Rules
 
-### 4.1 `Ctrl` + 助记字母规范
+### 4.1 `Ctrl` + Mnemonic Letter Rules
 
-- 字母取功能英文助记：`D` = Definition、`R` = References、`O` = Open implementations、
-  `S` = Document Symbols、`P` = Palette（tab 切换 + 文件打开）、`N` = New tab、
-  `W` = Close tab（Window）、`F` = Find、`T` = Text search、`B` = sidebar（折叠/展开 Tree）。
-- 同时接受大小写：`Char('d' | 'D')` + modifiers 恰为 `CONTROL` 均触发同一行为。用户无需
-  主动按 `Shift`；`Ctrl+D` 与 `Ctrl+Shift+D` 等效。
-- 修饰符必须恰为 `CONTROL`；任何额外 `ALT/SUPER/SHIFT` 组合均忽略，不做近似匹配。
+- Letters use English mnemonics: `D` = Definition, `R` = References,
+  `O` = Open implementations, `S` = Document Symbols, `P` = Palette (tab
+  switching + file open), `N` = New tab, `W` = Close tab (Window), `F` = Find,
+  `T` = Text search, `B` = Sidebar (collapse/expand Tree), `E` = Send selection
+  to agent.
+- Accept both cases: `Char('d' | 'D')` with exact `CONTROL` modifiers triggers
+  the same action. Users never need to hold `Shift`; `Ctrl+D` and
+  `Ctrl+Shift+D` behave identically where distinguishable.
+- Modifiers must equal `CONTROL` exactly; extra `ALT`, `SUPER`, or `SHIFT`
+  combinations are ignored unless explicitly specified.
 
-### 4.2 无修饰小写单键规范
+### 4.2 Unmodified Single-Letter Rules
 
-- 小写字母执行常规操作：`p` = Preview、`d` = Diff、`r` = Refresh、`q` = Quit、`y` = 复制
-  相对路径、`n` = 下一个更改文件、`x` = 忽略当前选中的 discovery error。
-- 大写字母执行增强或反向操作：`Y` = 复制真实/绝对路径、`N` = 上一个更改文件。
-- 无修饰单键只在当前视图操作作用域内生效，不与 `Ctrl` + 助记字母冲突。
+- Lowercase letters execute standard actions: `p` = Preview, `d` = Diff,
+  `m` = Markdown view toggle, `o` = Open externally, `r` = Refresh, `q` = Quit,
+  `y` = copy relative path, `n` = next changed file, `x` = ignore selected
+  discovery error.
+- Uppercase letters execute enhanced or inverse actions: `Y` = copy
+  real/absolute path, `N` = previous changed file.
+- Unmodified single-letter bindings live strictly in the current-view scope and
+  never collide with `Ctrl` + mnemonic commands.
 
-### 4.3 大小写变体规范
+### 4.3 Case-Variant Rules
 
-- 大小写变体共享同一字母键，小写为正向/常规，大写为反向/增强：`n/N`（下一个/上一个）、
-  `y/Y`（相对路径/绝对路径）。
-- 变体必须在助记上语义相关，不借用无关字母。
-- `Ctrl` + 助记字母不区分大小写，因此不存在大小写变体（见 4.1）。
+- Case variants share one letter key, with lowercase for primary/forward and
+  uppercase for inverse/enhanced: `n`/`N` (next/previous), `y`/`Y`
+  (relative/absolute path).
+- Variants must be semantically paired; never overload unrelated letters.
+- `Ctrl` + mnemonic bindings are case-insensitive and therefore have no case
+  variants (see §4.1).
 
-### 4.4 终端兼容性原则
+### 4.4 Terminal Compatibility Principles
 
-- `Ctrl+T` 替代 `Ctrl+Shift+F`：多数终端无法稳定区分 `Ctrl+Shift+F` 与 `Ctrl+F`，
-  因此工作区文本搜索同时提供 `Ctrl+T`。
-- `Ctrl+O` 替代 `Ctrl+I`：`Ctrl+I` 在传统终端与 `Tab` 编码相同，无法稳定区分；
-  Implementations 使用可稳定区分的 `Ctrl+O`。
-- 不依赖 F 键：搜索栏的 `F2/F3/F4/F5` 切换项提供等效点击入口，键盘操作不强制使用 F 键。
-- 不依赖 Command/Super：macOS 顶排 Command 键在多数终端无法稳定上报，不纳入 canonical keymap。
-- 不使用两段 chord：不引入 `g d`、`Ctrl+K Ctrl+S` 等需要先按一个键再按第二个键的组合。
+- `Ctrl+T` complements `Ctrl+Shift+F`: many terminals cannot distinguish
+  `Ctrl+Shift+F` from `Ctrl+F`, so workspace text search provides `Ctrl+T`.
+- `Ctrl+O` replaces `Ctrl+I`: legacy terminals encode `Ctrl+I` identically to
+  `Tab`, so Implementations uses `Ctrl+O`.
+- No mandatory F-keys: toggles such as `F2`/`F3`/`F4`/`F5` in search bars have
+  equivalent click targets and are never keyboard-mandatory.
+- No Command/Super dependency: macOS Command is inconsistently forwarded by
+  terminals and is excluded from the canonical keymap.
+- No two-key chords: avoid sequences such as `g d` or `Ctrl+K Ctrl+S`.
 
-### 4.5 旧 alias 兼容承诺
+### 4.5 Legacy Alias Policy
 
-- 功能尚未发布时，不为旧 alias 保留兼容承诺。
-- 代码实现、README controls 与 footer 只把本文清单作为主入口，不宣传 IDE 兼容 alias。
-- 已废弃的 alias（如 `Ctrl+D` 兼任翻页）不保留回退路径。
+- Unreleased features carry no backward-compatibility commitment for superseded
+  aliases.
+- Code, `docs/usage.md`, and footer help advertise only the canonical bindings from
+  this document rather than IDE-compatibility aliases.
+- Retired aliases (such as using `Ctrl+D` for page-down) do not retain fallback
+  paths.
 
-### 4.6 Footer 展示优先级
+### 4.6 Footer Display Priority
 
-Footer help text 按以下优先级展示，高优先级状态覆盖低优先级：
+Footer help text is chosen in strict priority order (`draw_footer` in `src/ui.rs`), with active modals returning early before status messages and default help:
 
-1. 退出确认消息（`quit_confirmation_message`）
-2. 错误消息（`last_error`）
-3. 加载状态（refreshing / directory loading / content loading）
-4. 编辑模态帮助（`edit.is_some()` 时早退，显示编辑键位）
-5. 正常帮助文本
+1. Active modal/overlay footers (early returns in strict order):
+   1. Send-to-agent picker (`send_to_agent`)
+   2. Navigation results picker (`navigation_picker`)
+   3. In-content Find bar (`preview_find`)
+   4. Edit-mode help (`edit`)
+   5. File / workspace text search popup (`search`)
+2. Quit confirmation message (`quit_confirmation_message`)
+3. Error message (`last_error`)
+4. Loading status (initial scan / refreshing / directory loading / content loading)
+5. Navigation status (`navigation_status`)
+6. Configuration warning (`navigation_config_warning`)
+7. Mid-drag send-armed banner (`content_selection_send_armed`)
+8. Clipboard status (`clipboard_status`)
+9. Repository graph truncation or error count
+10. Normal context-aware help text (appending `^E send to agent` when a sendable selection exists and a provider is available)
 
-正常帮助文本根据视口宽度和当前内容模式选择不同密度：
+Normal help text adapts its density to focused pane, viewport width, and current content mode:
 
-| 条件 | 展示策略 |
+| Condition | Display Strategy |
 | --- | --- |
-| 宽度 < 96 且 Preview | 精简：滚动、复制/退出、折叠、导航、符号、查找、`m` 渲染切换（仅 Markdown）、tab、复制路径、退出 |
-| 宽度 < 96 且非 Preview | 精简：移动、焦点、拖拽复制、退出、tab、刷新、复制路径、退出 |
-| 宽度 ≥ 96 且 Preview | 完整：滚动、复制/退出、折叠、回车切换、导航、符号、Alt 点击、历史、查找、`m` 渲染切换（仅 Markdown）、tab、复制路径、退出 |
-| 宽度 ≥ 96 且 Diff | 完整：滚动、焦点、空格审阅、n/N 文件、查找、tab、预览/差异、刷新、复制路径、退出 |
-| 宽度 ≥ 96 且其他 | 完整：移动、焦点、拖拽复制、退出/复制、Shift 滚动、tab、预览/差异、刷新、复制路径、退出 |
+| Tree focused and width < 96 | Compact: move, `Tab`, `^C` quit, `Enter` preview, `o` open, `y` path, `x` ignore (Review only), `^B` tree, `q×2` |
+| Tree focused and width >= 96 | Full: move, tabs (`Tab`/`^P`/`^N`/`^W`), `^C` quit, `Enter` preview, `o` open, `→`/`l` content, `y`/`Y` path, `x` ignore (Review only), `^B` tree, `q×2` |
+| Content focused, width < 96, Preview | Compact: scroll, `^C` quit, folds, nav, symbols, find, `m` render toggle (Markdown only), `Tab`, `y`/`Y` path, `^B` tree, `q×2` |
+| Content focused, width < 96, non-Preview | Compact: scroll, focus, drag copy, `^C` quit, `Tab`, refresh, `y`/`Y` path, `^B` tree, `q×2` |
+| Content focused, width >= 96, Preview | Full: scroll, `^C` quit, folds, `Enter` toggle, nav, symbols, `Alt+click`, history, find, `m` render toggle (Markdown only), tabs, `y`/`Y` path, `^B` tree, `q×2` |
+| Content focused, width >= 96, Diff | Full: scroll, focus, `Space` review, `n`/`N` files, find, tabs, preview/diff, refresh, `y`/`Y` path, `^B` tree, `q×2` |
+| Content focused, width >= 96, other | Full: scroll, focus, drag copy, `^C` quit, `Shift+←→` scroll, tabs, preview/diff, refresh, `y`/`Y` path, `^B` tree, `q×2` |
 
-Footer 只展示当前上下文可操作的快捷键，不列出全部清单；完整清单以 README controls 表
-和本文为准。
+The footer displays only shortcuts relevant to the current context rather than
+the entire catalog; the full reference remains this document and the `docs/usage.md`
+controls table.
 
-## 5. 设计红线（禁止事项）
+## 5. Red Lines (Prohibited Patterns)
 
-1. **不用 `Ctrl+D` 兼任翻页**：`Ctrl+D` 专用于 Definition；翻页保留 `PageDown`、`PageUp`
-   和鼠标滚轮。
-2. **不用两段 chord**：不引入 `g d`、`Ctrl+K` 等需要两段输入的组合。
-3. **不依赖 Command/Super 键**：macOS Command 键和 Super 键在终端环境无法稳定上报。
-   例外：当终端确实透传 SUPER 时，复制（`Ctrl+C`/`Cmd+C`）、保存（`Ctrl+S`/`Cmd+S`）、
-   发送选区（`Ctrl+E`/`Cmd+E`）接受同字母 Cmd 别名；canonical 主路径在三平台上始终是 `Ctrl`，
-   文档与 README 不以 Cmd 作为承诺。
-4. **不用 `Ctrl+I`**：`Ctrl+I` 与 `Tab` 在传统终端编码相同，无法稳定区分；
-   Implementations 使用 `Ctrl+O`。
-5. **不在多个作用域定义同一按键的不同行为**：每个按键在同一焦点/视图状态下只能有
-   一个行为；跨作用域的同一按键必须在不同状态下互斥生效。
+1. **Never overload `Ctrl+D` as page-down**: `Ctrl+D` is reserved exclusively
+   for Definition; paging uses `PageDown`, `PageUp`, and the mouse wheel.
+2. **Never add two-key chords**: do not introduce `g d`, `Ctrl+K`, or other
+   multi-stroke sequences.
+3. **Never rely on Command/Super as canonical**: macOS Command and Super keys
+   are not reliably reported across terminals. Exception: when a terminal does
+   forward `SUPER`, copy (`Ctrl+C`/`Cmd+C`), save (`Ctrl+S`/`Cmd+S`), and send
+   selection (`Ctrl+E`/`Cmd+E`) accept the same-letter `Cmd` alias; `Ctrl`
+   remains the canonical primary path on all three platforms, and docs/`README`
+   do not promise `Cmd`.
+4. **Never bind `Ctrl+I`**: legacy terminals encode `Ctrl+I` identically to
+   `Tab`; Implementations uses `Ctrl+O`.
+5. **Never bind conflicting actions in the same state**: any key bound in more
+   than one scope must have strictly mutually exclusive focus/view
+   preconditions.
 
-## 6. 新增快捷键检查清单
+## 6. Checklist for Adding Shortcuts
 
-当需要新增快捷键时，按以下清单逐项检查：
+Before introducing a new shortcut, verify every item:
 
-- [ ] 属于哪个作用域？（全局命令 / 代码语义命令 / 面板树视口移动 / 当前视图操作 /
-      历史方向 / 鼠标语义提示 / 编辑模态）
-- [ ] 修饰符是否符合该作用域的约定？（全局/语义用 `Ctrl`，移动无修饰，视图操作用
-      小写单键，历史用 `Alt`+方向，鼠标用 `Alt`+鼠标）
-- [ ] 键位是否已被占用？（在同一焦点/视图状态下不能与现有按键冲突）
-- [ ] 是否有终端兼容性问题？（避开 `Ctrl+I`、`Ctrl+Shift+字母`、F 键、Command/Super、
-      两段 chord）
-- [ ] 是否需要大小写变体？（小写=常规，大写=增强/反向；仅无修饰单键支持变体）
-- [ ] README 控件表是否已更新？（`README.md` 的 Inside the TUI 表格）
-- [ ] Footer help text 是否已更新？（`src/ui.rs` 的 footer 帮助文本，含各宽度/模式分支）
-- [ ] 代码、README、footer 三方是否一致？（以本文为单一事实来源）
+- [ ] Which scope does it belong to? (Global / Code semantic / Movement /
+      Current view / History / Mouse semantic / Edit mode)
+- [ ] Does the modifier match that scope's convention? (`Ctrl` for global and
+      semantic, unmodified for movement, single letter for view actions, `Alt`
+      + arrow for history, `Alt` + mouse for mouse actions)
+- [ ] Is the binding free under the same focus and view preconditions?
+- [ ] Are terminal compatibility hazards avoided? (No `Ctrl+I`, no
+      `Ctrl+Shift+<letter>` without fallback, no mandatory F-keys, no canonical
+      Command/Super, no two-key chords)
+- [ ] If a case variant is needed, does lowercase represent primary/forward and
+      uppercase represent enhanced/inverse (unmodified single letters only)?
+- [ ] Is the `docs/usage.md` "TUI Controls" controls table updated?
+- [ ] Are all width and mode branches of footer help text in `src/ui.rs`
+      updated?
+- [ ] Are source code, `docs/usage.md`, footer help, and this specification in
+      complete agreement?
 
-## 7. 参考
+## 7. References
 
-- 快捷键交互设计与语义导航生效条件：
-  [`docs/design/code-navigation.md`](code-navigation.md) 第 9.1 节。
-- 控件清单与鼠标操作说明：
-  [`README.md`](../../README.md) "Inside the TUI" 控件表。
-- Footer help text 实现：
-  [`src/ui.rs`](../../src/ui.rs) footer 帮助文本构造逻辑。
+- Semantic navigation activation rules and interaction design:
+  [`docs/design/code-navigation.md`](code-navigation.md), Section 9.1.
+- Unified external file opening and tree activation contract:
+  [`docs/design/external-file-open.md`](external-file-open.md).
+- User-facing controls and mouse reference:
+  [`docs/usage.md`](../usage.md), "TUI Controls" section.
+- Footer help text construction:
+  [`src/ui.rs`](../../src/ui.rs).

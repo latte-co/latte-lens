@@ -6,7 +6,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// DEC private modes whose enable/disable transitions must be paired on clean exit.
-pub const TRACKED_PRIVATE_MODES: &[u16] = &[1049, 1000, 1002, 1003, 1006, 2004];
+///
+/// Keep this list identical to `TRACKED_PRIVATE_MODES` in `scripts/e2e/terminal.py`.
+pub const TRACKED_PRIVATE_MODES: &[u16] = &[1049, 1000, 1002, 1003, 1015, 1006, 2004];
 
 /// Serializable summary of terminal mode transitions observed during a session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +202,9 @@ impl fmt::Display for ModeLeakError {
 
 impl std::error::Error for ModeLeakError {}
 
+#[cfg(test)]
+mod tests;
+
 /// Escape-sequence event emitted by [`ModeScanner`] for synchronization with a VT parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ModeEvent {
@@ -213,18 +218,27 @@ pub(crate) enum ModeEvent {
 enum ScanState {
     Ground,
     Escape,
+    /// After `ESC` plus one or more intermediate bytes (`0x20..=0x2f`), for example `ESC ( B`.
+    EscapeIntermediate,
     Csi,
     Osc,
+    /// DCS, SOS, PM, and APC strings, which `vte` treats alike: the body is swallowed whole.
     StringSeq,
-    Charset,
 }
 
+/// Longest CSI parameter string kept before the final byte; longer sequences are malformed.
+const MAX_CSI_PARAMETER_BYTES: usize = 128;
+
 /// Streaming ANSI/CSI scanner that updates [`TerminalModes`] across arbitrary byte chunks.
+///
+/// The state machine mirrors `vte`, the parser behind the `vt100` screen, so the ledger agrees with
+/// the emulated screen about which sequences took effect. Notably: `ESC` inside a CSI abandons it,
+/// CAN/SUB abort any pending sequence, `ESC` ends OSC/DCS strings, and C0 controls inside CSI
+/// parameters are executed rather than collected.
 #[derive(Clone, Debug)]
 pub(crate) struct ModeScanner {
     state: ScanState,
     buffer: Vec<u8>,
-    saw_esc_in_string: bool,
     modes: TerminalModes,
 }
 
@@ -233,7 +247,6 @@ impl ModeScanner {
         Self {
             state: ScanState::Ground,
             buffer: Vec::with_capacity(32),
-            saw_esc_in_string: false,
             modes: TerminalModes::new(),
         }
     }
@@ -244,92 +257,95 @@ impl ModeScanner {
 
     /// Advances the scanner by one byte and returns an optional alt-screen transition event.
     pub(crate) fn feed_byte(&mut self, byte: u8) -> Option<ModeEvent> {
-        match self.state {
-            ScanState::Ground => {
-                if byte == 0x1b {
-                    self.state = ScanState::Escape;
-                }
-                None
+        match byte {
+            // `vte` executes CAN/SUB in every state and drops whatever sequence was pending.
+            0x18 | 0x1a => {
+                self.state = ScanState::Ground;
+                return None;
             }
+            // `vte` treats `ESC` as "escape now": it also abandons a CSI or string sequence.
+            0x1b => {
+                self.state = ScanState::Escape;
+                return None;
+            }
+            _ => {}
+        }
+        match self.state {
+            ScanState::Ground => None,
             ScanState::Escape => {
                 match byte {
+                    0x20..=0x2f => self.state = ScanState::EscapeIntermediate,
+                    b'P' | b'X' | b'^' | b'_' => self.state = ScanState::StringSeq,
                     b'[' => {
                         self.buffer.clear();
                         self.state = ScanState::Csi;
                     }
-                    b']' => {
-                        self.saw_esc_in_string = false;
-                        self.state = ScanState::Osc;
-                    }
-                    b'P' | b'_' | b'^' | b'X' => {
-                        self.saw_esc_in_string = false;
-                        self.state = ScanState::StringSeq;
-                    }
-                    b'(' | b')' | b'*' | b'+' => {
-                        self.state = ScanState::Charset;
-                    }
-                    _ => {
-                        self.state = ScanState::Ground;
-                    }
+                    b']' => self.state = ScanState::Osc,
+                    // C0 controls, DEL, and non-ASCII bytes neither dispatch nor leave the state.
+                    0x00..=0x1f | 0x7f..=0xff => {}
+                    _ => self.state = ScanState::Ground,
                 }
                 None
             }
-            ScanState::Charset => {
-                self.state = ScanState::Ground;
+            ScanState::EscapeIntermediate => {
+                match byte {
+                    0x20..=0x2f | 0x00..=0x1f | 0x7f..=0xff => {}
+                    _ => self.state = ScanState::Ground,
+                }
                 None
             }
-            ScanState::Osc | ScanState::StringSeq => {
-                if self.saw_esc_in_string {
-                    if byte == b'\\' {
-                        self.saw_esc_in_string = false;
-                        self.state = ScanState::Ground;
-                    } else {
-                        self.saw_esc_in_string = byte == 0x1b;
-                    }
-                } else if byte == 0x07 && self.state == ScanState::Osc {
+            ScanState::Osc => {
+                if byte == 0x07 {
                     self.state = ScanState::Ground;
-                } else if byte == 0x1b {
-                    self.saw_esc_in_string = true;
                 }
                 None
             }
+            ScanState::StringSeq => None,
             ScanState::Csi => {
-                if self.buffer.len() < 128 {
-                    self.buffer.push(byte);
-                }
                 if (0x40..=0x7e).contains(&byte) {
-                    let event = self.handle_csi();
-                    self.buffer.clear();
+                    let event = self.handle_csi(byte);
                     self.state = ScanState::Ground;
                     return event;
+                }
+                // Controls, DEL, and non-ASCII bytes never become parameter bytes.
+                if (0x20..0x7f).contains(&byte) && self.buffer.len() < MAX_CSI_PARAMETER_BYTES {
+                    self.buffer.push(byte);
                 }
                 None
             }
         }
     }
 
-    fn handle_csi(&mut self) -> Option<ModeEvent> {
-        let (&final_byte, params) = self.buffer.split_last()?;
-        let raw = std::str::from_utf8(params).ok()?;
-        let (prefix, body) = match raw.as_bytes().first().copied() {
-            Some(b'?' | b'>' | b'<' | b'!' | b'=') => (&raw[..1], &raw[1..]),
+    fn handle_csi(&mut self, final_byte: u8) -> Option<ModeEvent> {
+        let raw = std::str::from_utf8(&self.buffer).ok()?;
+        let (prefix, body) = match raw.as_bytes().first() {
+            Some(b'?' | b'>' | b'<' | b'=') => (&raw[..1], &raw[1..]),
             _ => ("", raw),
         };
+        // Any intermediate byte (`0x20..=0x2f`) or second private marker (`<=>?`) changes the CSI
+        // dispatch signature or enters `vte`'s ignore state, so drop the entire sequence.
+        if !body
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b';' | b':'))
+        {
+            return None;
+        }
 
         let mut transition = None;
         match (prefix, final_byte) {
             ("?", b'h' | b'l') => {
                 let enabled = final_byte == b'h';
                 for part in body.split(';') {
-                    if let Ok(mode) = part.parse::<u16>() {
-                        self.modes.set_private(mode, enabled);
-                        if mode == 1049 {
-                            transition = Some(if enabled {
-                                ModeEvent::EnterAltScreen
-                            } else {
-                                ModeEvent::LeaveAltScreen
-                            });
-                        }
+                    let Some(mode) = parse_parameter(part) else {
+                        continue;
+                    };
+                    self.modes.set_private(mode, enabled);
+                    if mode == 1049 {
+                        transition = Some(if enabled {
+                            ModeEvent::EnterAltScreen
+                        } else {
+                            ModeEvent::LeaveAltScreen
+                        });
                     }
                 }
             }
@@ -340,7 +356,7 @@ impl ModeScanner {
                 let count = body
                     .split(';')
                     .next()
-                    .and_then(|part| part.parse::<usize>().ok())
+                    .and_then(parse_parameter)
                     .unwrap_or(1);
                 self.modes.pop_kitty(count);
             }
@@ -348,4 +364,15 @@ impl ModeScanner {
         }
         transition
     }
+}
+
+/// Parses one bare CSI parameter, rejecting empty tokens and `:` sub-parameters.
+///
+/// `vte` keeps `a:b` attached to `a`, and `vt100` only toggles a mode for a bare `[mode]`, so
+/// `CSI ?1049:1h` must not be mistaken for `CSI ?1049h`.
+fn parse_parameter<T: std::str::FromStr>(part: &str) -> Option<T> {
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    part.parse().ok()
 }
