@@ -44,6 +44,17 @@ Registry 有两种符号链接策略，由请求上的 `following_symlinks` 决�
 两种策略下，FIFO、socket、device、目录（在 no-follow 分支）和 Windows reparse
 point 都不会交给 Provider。
 
+## In-memory syntax highlighting
+
+`preview::highlight_preview_lines(display_path, lines)` highlights an already-read,
+bounded line vector without opening `display_path` or any other file. The path is used
+only for extension/token-based syntax detection and may be virtual. It returns `None`
+when no syntax applies or a line exceeds the highlighter's byte cap; otherwise the
+outer vector has exactly `lines.len()` entries and spans are byte ranges within each
+line. Embedders that already read content through `PreviewRequest::open_regular()`
+should use this helper instead of writing plaintext to a temporary file merely to
+obtain highlights.
+
 ## 内置 Markdown 排版 Provider
 
 内置 `markdown` Provider（`src/preview/markdown_render.rs`）在 `with_builtins()`

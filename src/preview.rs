@@ -591,7 +591,7 @@ impl PreviewProvider for TextPreviewProvider {
             .collect();
         let truncated_by_lines = source_lines.next().is_some();
 
-        let highlights = syntax_highlights(request.display_path, &lines).unwrap_or_default();
+        let highlights = highlight_preview_lines(request.display_path, &lines).unwrap_or_default();
 
         Ok(Some(
             PreviewContent::new(lines)
@@ -602,7 +602,18 @@ impl PreviewProvider for TextPreviewProvider {
     }
 }
 
-pub(crate) fn syntax_highlights(path: &Path, lines: &[String]) -> Option<Vec<Vec<HighlightSpan>>> {
+/// Highlights already-read preview lines without opening any file.
+///
+/// `display_path` is used only for extension/token-based syntax detection and
+/// need not exist. Callers must pass the same bounded line vector that they
+/// display. Returns `None` when no syntax applies or a line exceeds the
+/// highlighter's byte cap; on success the outer vector has exactly `lines.len()`
+/// entries and every span uses byte offsets into its corresponding line.
+#[must_use]
+pub fn highlight_preview_lines(
+    display_path: &Path,
+    lines: &[String],
+) -> Option<Vec<Vec<HighlightSpan>>> {
     if lines
         .iter()
         .any(|line| line.len() > MAX_HIGHLIGHT_LINE_BYTES)
@@ -611,12 +622,13 @@ pub(crate) fn syntax_highlights(path: &Path, lines: &[String]) -> Option<Vec<Vec
     }
 
     let syntax_set = syntax_set();
-    let syntax = path
+    let syntax = display_path
         .extension()
         .and_then(|extension| extension.to_str())
         .and_then(|extension| syntax_set.find_syntax_by_extension(extension))
         .or_else(|| {
-            path.file_name()
+            display_path
+                .file_name()
                 .and_then(|name| name.to_str())
                 .and_then(|name| syntax_set.find_syntax_by_token(name))
         })
@@ -1013,7 +1025,22 @@ mod tests {
     fn unusually_long_source_lines_fall_back_to_plain_text() {
         let lines = vec!["x".repeat(super::MAX_HIGHLIGHT_LINE_BYTES + 1)];
 
-        assert!(super::syntax_highlights(Path::new("main.rs"), &lines).is_none());
+        assert!(super::highlight_preview_lines(Path::new("main.rs"), &lines).is_none());
+    }
+
+    #[test]
+    fn highlights_already_read_lines_without_touching_the_filesystem() {
+        let lines = vec!["fn main() {}".to_owned()];
+
+        // This display path deliberately does not exist: highlighting must use only `lines`.
+        let highlights = super::highlight_preview_lines(Path::new("virtual/main.rs"), &lines)
+            .expect("Rust source should be highlighted in memory");
+
+        assert_eq!(highlights.len(), lines.len());
+        assert!(highlights[0].iter().any(|highlight| {
+            highlight.kind == HighlightKind::Keyword
+                && lines[0].get(highlight.range.clone()) == Some("fn")
+        }));
     }
 
     #[test]
