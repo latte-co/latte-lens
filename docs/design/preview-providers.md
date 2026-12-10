@@ -60,6 +60,17 @@ the request:
 Under both policies, FIFOs, sockets, device nodes, directories (on the no-follow
 branch), and Windows reparse points are never dispatched to providers.
 
+## In-memory syntax highlighting
+
+`preview::highlight_preview_lines(display_path, lines)` highlights an already-read,
+bounded line vector without opening `display_path` or any other file. The path is used
+only for extension/token-based syntax detection and may be virtual. It returns `None`
+when no syntax applies or a line exceeds the highlighter's byte cap; otherwise the
+outer vector has exactly `lines.len()` entries and spans are byte ranges within each
+line. Embedders that already read content through `PreviewRequest::open_regular()`
+should use this helper instead of writing plaintext to a temporary file merely to
+obtain highlights.
+
 ## Built-in Markdown Rendering Provider
 
 The built-in `markdown` provider (`src/preview/markdown_render.rs`) is

@@ -3837,7 +3837,7 @@ impl App {
             return;
         };
         let absolute = self.root.join(workspace_path);
-        let highlights = crate::preview::syntax_highlights(&absolute, &tab.content.lines);
+        let highlights = crate::preview::highlight_preview_lines(&absolute, &tab.content.lines);
 
         let tab = self.tab_mut();
         tab.content.highlights = highlights.unwrap_or_default();
